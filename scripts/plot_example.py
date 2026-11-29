@@ -7,7 +7,6 @@ from deepnado.common.constants import ALL_VARIABLES
 from deepnado.data.dataset import TornadoDataset
 from deepnado.plotting.plot import plot_radar
 
-
 current_file = os.path.abspath(__file__)
 current_folder = os.path.dirname(current_file)
 resource_dir = os.path.join(current_folder, "resources")

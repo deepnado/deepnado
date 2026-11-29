@@ -81,5 +81,5 @@ class ApplicationConfig(object):
         print_str = ""
         for var in cls.__dict__.keys():
             if var[:1] != "_" and var != "obtain_environment_variables":
-                print_str += f"VAR: {var} set to: {getattr(cls,var)}\n"
+                print_str += f"VAR: {var} set to: {getattr(cls, var)}\n"
         return print_str
