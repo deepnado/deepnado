@@ -243,6 +243,10 @@ def validate_log_config(config):
     assert isinstance(config["devices"], int) or isinstance(
         config["devices"], list
     ), "Please specify devices as -1 for default or device IDs like [0, 1, 2]"
+    tracking_uri = config.get("mlflow_tracking_uri")
+    assert tracking_uri is None or (
+        isinstance(tracking_uri, str) and tracking_uri.strip() != ""
+    ), "mlflow_tracking_uri must be a non-empty string (or omitted to use the MLflow default)."
     return config
 
 
@@ -289,7 +293,8 @@ def train(logger, data_root, training_config):
     mlflow_logger = pl.loggers.MLFlowLogger(
         experiment_name=config["mlflow_name"],
         run_name=config["job_name"],
-        tracking_uri="http://mnemosyne.local:5555/",
+        # None falls back to $MLFLOW_TRACKING_URI, or a local ./mlruns directory if unset.
+        tracking_uri=config.get("mlflow_tracking_uri"),
     )
     mlflow_logger.log_hyperparams(config)
     trainer = pl.Trainer(
