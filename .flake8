@@ -11,9 +11,14 @@ exclude =
     # This contains builds of flake8 that we don't want to check
     dist,
     # Ignore pytest dir
-    test,
+    tests,
     # Ignore virutal environment
     venv
 
 max-complexity = 15
 max-line-length = 110
+# E203 conflicts with black's slice formatting.
+extend-ignore = E203
+# Vendored verbatim from mit-ll/tornet (keeps original license header).
+per-file-ignores =
+    src/deepnado/models/coordconv.py: E402,E501
