@@ -2,7 +2,7 @@
 lightning
 mlflow
 netCDF4
-numpy==1.25.2
+numpy>=1.26
 pandas
 pytorch-lightning
 xarray
