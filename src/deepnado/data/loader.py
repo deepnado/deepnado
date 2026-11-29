@@ -10,22 +10,28 @@ from deepnado.data import preprocess
 from deepnado.data.dataset import TornadoDataset
 from deepnado.data.utils import query_catalog
 
+
 def numpy_to_torch(d: Dict[str, np.ndarray]):
     for key, val in d.items():
         d[key] = from_numpy(np.array(val))
     return d
 
+
 def remove_time_dim(data):
     return preprocess.remove_time_dim(data)
+
 
 def add_coordinates(data, include_az, tilt_last):
     return preprocess.add_coordinates(data, include_az=include_az, tilt_last=tilt_last)
 
+
 def split_x_y(data):
     return preprocess.split_x_y(data)
 
+
 def compute_sample_weight_transform(xy, weights):
     return preprocess.compute_sample_weight(*xy, **weights)
+
 
 def select_keys_transform(xy, select_keys):
     x_selected = preprocess.select_keys(xy[0], keys=select_keys)
@@ -41,12 +47,14 @@ class TransformAddCoordinates:
     def __call__(self, data):
         return add_coordinates(data, self.include_az, self.tilt_last)
 
+
 class TransformSampleWeight:
     def __init__(self, weights):
         self.weights = weights
 
     def __call__(self, xy):
         return compute_sample_weight_transform(xy, self.weights)
+
 
 class TransformSelectKeys:
     def __init__(self, select_keys):
@@ -60,9 +68,9 @@ class TornadoDataLoader:
 
     def __init__(self) -> None:
         pass
-    
+
     def select_keys(self, d, select_keys):
-        return preprocess.select_keys(d[0], keys=select_keys), + d[1:]
+        return preprocess.select_keys(d[0], keys=select_keys), +d[1:]
 
     def get_dataloader(
         self,

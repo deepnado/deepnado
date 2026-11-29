@@ -1,6 +1,5 @@
 # Constants go into this file.
 import logging
-import numpy as np
 
 CONFIG_FILE_NAME = ".dnrc"
 
@@ -27,20 +26,15 @@ LOG_LEVELS_MAP = {
 
 
 # List all potential input variables
-ALL_VARIABLES=['DBZ',
-               'VEL',
-               'KDP',
-               'RHOHV',
-               'ZDR',
-               'WIDTH']
+ALL_VARIABLES = ["DBZ", "VEL", "KDP", "RHOHV", "ZDR", "WIDTH"]
 
 # Provides a typical min-max range for each variable (but not exact)
 # Used for normalizing in a NN
 CHANNEL_MIN_MAX = {
-    'DBZ': [-20.,60.],
-    'VEL': [-60.,60.],
-    'KDP': [-2.,5.],
-    'RHOHV': [0.2, 1.04],
-    'ZDR': [-1.,8.],
-    'WIDTH':[0.,9.]
+    "DBZ": [-20.0, 60.0],
+    "VEL": [-60.0, 60.0],
+    "KDP": [-2.0, 5.0],
+    "RHOHV": [0.2, 1.04],
+    "ZDR": [-1.0, 8.0],
+    "WIDTH": [0.0, 9.0],
 }
