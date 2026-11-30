@@ -118,9 +118,10 @@ class LightningWrapper(pl.LightningModule):
         self.lr_decay_rate = config["lr_decay_rate"]
         self.lr_decay_steps = config["lr_decay_steps"]
         if config["loss"] == "cce":
+            # Per-sample losses (reduction="none") so the w* sample weights can be applied.
             self.loss = nn.CrossEntropyLoss(
-                label_smoothing=config["label_smooth"]
-            )  # nn.BCEWithLogitsLoss()
+                label_smoothing=config["label_smooth"], reduction="none"
+            )
         elif config["loss"] == "hinge":
             self.loss = (
                 nn.HingeEmbeddingLoss()
@@ -151,7 +152,23 @@ class LightningWrapper(pl.LightningModule):
     def forward(self, batch):
         return self.model(batch)
 
+    def _compute_loss(self, logits, y, sample_weights=None):
+        """
+        Mean loss over the batch. With sample_weights this is mean(w * loss), matching Keras
+        sample_weight semantics used by the TorNet baseline.
+        """
+        loss = self.loss(logits, y)
+        if loss.dim() == 0:  # hinge/mae reduce internally and cannot take per-sample weights
+            if sample_weights is not None:
+                raise ValueError("Sample weights (w*) are only supported with the 'cce' loss.")
+            return loss
+        if sample_weights is not None:
+            loss = loss * sample_weights.reshape(-1).to(loss.dtype)
+        return loss.mean()
+
     def training_step(self, batch, _):
+        # With weights in the config the loader yields (x, y, w), otherwise (x, y).
+        sample_weights = batch[2] if len(batch) > 2 else None
         batch = batch[0]
         y = batch.pop("label").reshape(-1)  # [batch]
         logits = self.model(batch)  # [batch,1,L,W]
@@ -159,7 +176,7 @@ class LightningWrapper(pl.LightningModule):
         logits = torch.cat((-logits, logits), axis=1)  # [batch,2,1,1]
         # flatten (not squeeze) so a final batch of size 1 keeps its batch dim
         logits = torch.flatten(logits, start_dim=1)  # [batch,2] for binary classification
-        loss = self.loss(logits, y)
+        loss = self._compute_loss(logits, y, sample_weights)
 
         # Logging..
         self.log(
@@ -216,7 +233,7 @@ class LightningWrapper(pl.LightningModule):
         logits = torch.cat((-logits, logits), axis=1)  # [batch,2,1,1]
         # flatten (not squeeze) so a final batch of size 1 keeps its batch dim
         logits = torch.flatten(logits, start_dim=1)  # [batch,2] for binary classification
-        loss = self.loss(logits, y)
+        loss = self._compute_loss(logits, y)  # validation/test loss is unweighted
         return y, logits, loss
 
     def _log_metrics(self, metrics, y, logits):
