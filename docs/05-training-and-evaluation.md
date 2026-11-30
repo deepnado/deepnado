@@ -131,13 +131,16 @@ quality across all thresholds at once:
 
 ## Checkpoints
 
-`best_checkpoint_callback()` keeps two files in `<log_dir>/<job_name>/version_N/checkpoints/`:
+`best_checkpoint_callback()` keeps two files in
+`<log_dir>/<job_name>/<mlflow run id>/checkpoints/`:
 
 - `best-epochNN-val_AUCPR0.xxxx.ckpt`: the epoch with the highest `val_AUCPR`.
 - `last.ckpt`: the final epoch, for resuming.
 
 After training, the best path and score are recorded in MLflow (`best_checkpoint` tag,
-`best_val_AUCPR` metric).
+`best_val_AUCPR` metric), and both files (~97 MB each) are uploaded to the run's artifacts, so a
+model can be retrieved from MLflow without access to the training machine. Set
+`mlflow_log_checkpoints: false` to skip the upload.
 
 ## Honest scores: validation vs. test
 
@@ -169,11 +172,55 @@ numbers to report.
 
 ## Experiment tracking
 
-Every run logs to two places:
+Everything is logged to one MLflow run per training job: the experiment is `mlflow_name`, the run
+is named `job_name`.
 
-| | TensorBoard | MLflow |
+| What | Where in MLflow |
+| --- | --- |
+| Every config value | Parameters |
+| Losses, metrics, learning rate | Metrics (per epoch; `train_loss_step` every 50 steps) |
+| Best checkpoint path and score | `best_checkpoint` tag, `best_val_AUCPR` metric |
+| Charts and radar images | Images, one series per key, one image per epoch |
+| Best and last checkpoints | Artifacts |
+
+### Diagnostic charts and images
+
+Single numbers like AUCPR say *how well* the model does; these show *how* and *where*. At the end of
+every validation epoch, `MlflowVisuals` (`src/deepnado/visuals.py`) collects every validation
+sample's predicted probability, gathers them from all GPUs, and logs the images below. The epoch is
+the MLflow step, so the run page's image view can scrub through training. The final test pass logs
+the same charts and worst cases with a `test_` prefix.
+
+| Key | Shows | What to look for |
 | --- | --- | --- |
-| Where | `<log_dir>/<job_name>/version_N/` (local files) | `mlflow_tracking_uri` (server or `sqlite:///…`) |
-| Organized by | job name, auto-incrementing version | experiment (`mlflow_name`) and run (`job_name`) |
-| Contents | metric curves, LR | full config as parameters, metrics, best checkpoint tag and score |
-| Good for | watching one run live | comparing runs and hyperparameters |
+| `val_pr_roc` | Precision-recall and ROC curves | The trade-off behind AUCPR/AUC; where a useful operating threshold might be |
+| `val_score_hist` | P(tornado) histograms for TOR, WRN, NUL | Whether TOR separates from the rest; whether WRN storms are the main false alarms |
+| `val_recall_by_ef` | Recall at 0.5 per EF rating | Strong tornadoes should be caught more often than EF0s |
+| `val_calibration` | Predicted probability vs. observed rate | Points on the diagonal mean "0.3" really means ~30% |
+| `val_confusion` | Hits, misses, false alarms, correct nulls at 0.5 | Raw counts behind precision and recall |
+| `val_false_alarms` | The highest-scoring non-tornadic samples | What fools the model |
+| `val_misses` | The lowest-scoring tornadic samples | What the model can't see |
+| `val_gallery` | The same 6 validation samples (2 TOR, 2 WRN, 2 NUL) every epoch | How the model's attention develops over training |
+
+Each radar image row shows one sample on polar axes (range in km from the radar): lowest-tilt
+reflectivity, lowest-tilt velocity, and the model's 8 × 15 per-cell tornado probability. The
+probability panel uses each sample's own colour range (the colorbar has the real values), so it
+shows where the model is looking even early in training, when every probability is low.
+
+```mermaid
+sequenceDiagram
+    participant R0 as GPU process rank 0
+    participant RN as GPU processes 1..N
+    participant M as MLflow / MinIO
+    loop each validation batch
+        R0->>R0: keep probs, labels, category, EF; update worst-k candidates
+        RN->>RN: same, for its own shard
+    end
+    R0->>RN: all_gather predictions and worst-k candidates
+    RN->>R0: all_gather
+    R0->>R0: draw charts; run model on the fixed gallery
+    R0->>M: log_image(key, step = epoch) for each figure
+```
+
+Drawing and uploading takes a few seconds per epoch on rank 0; the other GPUs wait for it at the
+next synchronization point. Set `log_visuals: false` to turn it off.

@@ -12,7 +12,8 @@ easier to follow.
 | **torchmetrics** | Metrics (AUC, precision, …) that accumulate correctly over a whole epoch and across GPUs. |
 
 Supporting libraries: `netCDF4` (reading `.nc` files), `pandas` (the catalog), `numpy` (arrays and
-the memory-mapped cache), `mlflow` and `tensorboard` (experiment tracking), `matplotlib` (plots).
+the memory-mapped cache), `mlflow` (experiment tracking), `boto3` (MLflow's uploads to MinIO), and
+`matplotlib` (charts and radar images).
 
 ## Components
 
@@ -35,6 +36,8 @@ flowchart TB
         LW["LightningWrapper"]
         CKCB["best_checkpoint_callback()"]
     end
+
+    VIS["visuals.py<br/>MlflowVisuals callback, charts, radar images"]
 
     subgraph data["data/"]
         UTIL["utils.py<br/>query_catalog, in_holdout"]
@@ -59,6 +62,8 @@ flowchart TB
     TRAIN --> LOADER
     TRAIN --> LW --> BASE --> CC
     TRAIN --> CKCB
+    TRAIN --> VIS
+    VIS --> PLOT
     LOADER --> UTIL
     LOADER --> PRE
     LOADER --> DS
@@ -74,13 +79,14 @@ flowchart TB
 | --- | --- |
 | `deepnado.py` | Parses arguments, configures logging, resolves the data root, calls `train()`. |
 | `config/` | Command-line parsing and the `.dnrc` file that names the data root. Application settings only; training settings live in the JSON config. |
-| `trainer.py` | Validates the training config, builds data loaders, wraps the model for Lightning, configures loggers and checkpoints, and runs fit + test. |
+| `trainer.py` | Validates the training config, builds data loaders, wraps the model for Lightning, configures the MLflow logger, checkpoints and callbacks, and runs fit + test. |
+| `visuals.py` | A Lightning callback that turns each validation/test pass into charts and radar images and logs them to MLflow. |
 | `data/utils.py` | Chooses which files belong to a run (split, years, held-out episodes). |
 | `data/dataset.py` | Reads one `.nc` file into a dictionary of NumPy arrays. |
 | `data/cache.py` | Builds and reads the uncompressed sample cache. Also the `deepnado-cache` CLI. |
 | `data/preprocess.py` / `data/loader.py` | Turn a raw sample dictionary into model inputs and wrap everything in a PyTorch `DataLoader`. |
 | `models/` | The network. |
-| `plotting/` | Draws a sample on polar axes. Not used during training. |
+| `plotting/` | Polar radar plotting and the radar colormaps (used by `visuals.py`). |
 | `common/constants.py` | Variable names, normalization ranges, log levels, `.dnrc` filename. |
 
 ## Two kinds of configuration
@@ -114,7 +120,7 @@ sequenceDiagram
     participant DL as TornadoDataLoader
     participant PL as Lightning Trainer
     participant LW as LightningWrapper
-    participant Log as TensorBoard / MLflow
+    participant Log as MLflow (+ MinIO)
 
     Dev->>Main: deepnado -v -c config.json
     Main->>Cfg: find and parse .dnrc
@@ -137,14 +143,17 @@ sequenceDiagram
         end
         loop each validation batch
             PL->>LW: validation_step(batch)
+            LW-->>PL: loss, per-sample probabilities, likelihood maps
         end
         PL->>Log: epoch metrics (train_*, val_*, lr)
+        PL->>Log: MlflowVisuals: charts and radar images (step = epoch)
         PL->>PL: save best-val_AUCPR checkpoint and last.ckpt
     end
+    PL->>Log: upload best and last checkpoints
     Tr->>Log: best_checkpoint tag, best_val_AUCPR
     opt test_years set
         Tr->>PL: test(ckpt_path="best")
-        PL->>Log: test_* metrics
+        PL->>Log: test_* metrics, test_* charts and images
     end
 ```
 
@@ -162,14 +171,24 @@ flowchart TB
         end
         DISK[("Local disk<br/>TorNet + cache")]
     end
-    MLF[("MLflow server")]
+    subgraph mnemosyne["mnemosyne"]
+        MLF[("MLflow server :5555")]
+        MINIO[("MinIO :9000")]
+    end
 
     DISK --> CPU
     CPU -- "pinned-memory batches" --> G0 & G1 & GN
     G0 <-. "gradient all-reduce" .-> G1
     G1 <-. "gradient all-reduce" .-> GN
-    G0 -- "rank 0 logs" --> MLF
+    G0 -- "rank 0: metrics, params" --> MLF
+    G0 -- "rank 0: images, checkpoints" --> MINIO
 ```
+
+Only rank 0 (the first GPU process) talks to MLflow. Metrics and parameters go through the MLflow
+server's HTTP API. Files (images and checkpoints) don't pass through the server: the client
+uploads them straight to the MinIO bucket the server uses as its artifact store, which is why
+training needs a MinIO access key (`~/.aws/credentials`) and the endpoint
+(`mlflow_s3_endpoint_url`).
 
 With `devices: -1`, Lightning starts one process per visible GPU and uses **DDP**: each GPU holds a
 full copy of the model, each reads a different slice of every epoch's data, and after each backward

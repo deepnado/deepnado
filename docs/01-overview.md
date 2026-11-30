@@ -71,10 +71,12 @@ flowchart TB
         CACHECLI["deepnado-cache CLI"]
         DATA[("/opt/tornet_data<br/>TorNet .nc files, catalog.csv")]
         CACHE[("~/tornet_cache<br/>uncompressed sample cache")]
-        LOGS[("./logs<br/>TensorBoard + checkpoints")]
+        LOGS[("./logs<br/>checkpoints")]
     end
-    MLF[("MLflow tracking server<br/>(network)")]
-    TBV(["TensorBoard UI"])
+    subgraph Mnemosyne["mnemosyne (network)"]
+        MLF[("MLflow tracking server<br/>:5555")]
+        MINIO[("MinIO object store<br/>:9000, bucket mlflow")]
+    end
 
     DEV -- "deepnado -c config.json" --> CLI
     DEV -- "deepnado-cache ..." --> CACHECLI
@@ -82,8 +84,9 @@ flowchart TB
     DATA --> CLI
     CACHE --> CLI
     CLI --> LOGS
-    CLI -- "params, metrics, best checkpoint" --> MLF
-    LOGS --> TBV
+    CLI -- "params, metrics (HTTP API)" --> MLF
+    CLI -- "images, checkpoints (S3 API)" --> MINIO
+    MLF -. "reads artifacts" .-> MINIO
 ```
 
 deepnado is a batch tool, not a service. A developer runs it from a shell with a JSON config; it
@@ -97,7 +100,7 @@ In scope today:
 - Selecting samples by split, year and storm episode.
 - Reading TorNet files, or a faster pre-built cache of them.
 - Training the baseline CNN on one or more GPUs.
-- Recording metrics and checkpoints to TensorBoard and MLflow.
+- Recording metrics, diagnostic charts, radar images and checkpoints to MLflow.
 - Plotting radar samples (developer aid).
 
 Not in scope yet: serving predictions, live NEXRAD ingestion, multi-frame (temporal) models, and
