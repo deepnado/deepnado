@@ -3,7 +3,7 @@ import json
 import torch
 from torch import optim, nn
 from deepnado.data.loader import TornadoDataLoader
-from torch.optim.lr_scheduler import StepLR
+from torch.optim.lr_scheduler import LambdaLR
 import torch.nn.functional as F
 from torchmetrics import (
     MeanMetric,
@@ -210,7 +210,7 @@ class LightningWrapper(pl.LightningModule):
         return loss
 
     def test_step(self, batch, _):
-        y, logits, loss = self._shared_eval(batch)
+        y, logits, loss = self._shared_eval(batch[0])
 
         # Logging..
         self.log(
@@ -246,11 +246,14 @@ class LightningWrapper(pl.LightningModule):
     def configure_optimizers(self):
         optimizer = optim.Adam(self.parameters(), lr=self.lr, weight_decay=self.weight_decay)
 
-        # Define the learning rate scheduler
+        # Exponential decay per optimizer step: lr * rate**(step / lr_decay_steps), i.e. Keras
+        # ExponentialDecay(staircase=False) as in the TorNet baseline. (This used to be a StepLR
+        # stepped per *epoch* with step_size=lr_decay_steps, so the LR never actually decayed.)
+        rate, steps = self.lr_decay_rate, self.lr_decay_steps
         scheduler = {
-            "scheduler": StepLR(optimizer, step_size=self.lr_decay_steps, gamma=self.lr_decay_rate),
-            "interval": "epoch",  # Adjust the learning rate at the end of each epoch
-            "frequency": 1,  # Apply the scheduler every epoch
+            "scheduler": LambdaLR(optimizer, lr_lambda=lambda step: rate ** (step / steps)),
+            "interval": "step",
+            "frequency": 1,
         }
         return [optimizer], [scheduler]
 
@@ -269,9 +272,18 @@ def validate_log_config(config):
     assert isinstance(config["train_years"], list) and all(
         isinstance(item, int) for item in config["train_years"]
     )
-    assert isinstance(config["val_years"], list) and all(
-        isinstance(item, int) for item in config["val_years"]
-    )
+    val_fraction = config.get("val_fraction", 0.0)
+    assert (
+        isinstance(val_fraction, (int, float)) and 0 <= val_fraction < 1
+    ), "val_fraction must be in [0, 1). 0 (or omitted) validates on the test split's val_years."
+    if val_fraction == 0:
+        assert isinstance(config.get("val_years"), list) and all(
+            isinstance(item, int) for item in config["val_years"]
+        ), "val_years must be a list of years (or set val_fraction to validate on train data)."
+    test_years = config.get("test_years")
+    assert test_years is None or (
+        isinstance(test_years, list) and test_years and all(isinstance(y, int) for y in test_years)
+    ), "test_years must be a non-empty list of years (or omitted to skip the final test)."
     assert 1e-10 <= config["learning_rate"] <= 5.0
     assert (
         config["loss"] in loss_options
@@ -289,7 +301,31 @@ def validate_log_config(config):
     assert tracking_uri is None or (
         isinstance(tracking_uri, str) and tracking_uri.strip() != ""
     ), "mlflow_tracking_uri must be a non-empty string (or omitted to use the MLflow default)."
+    cache_dir = config.get("cache_dir")
+    assert cache_dir is None or (
+        isinstance(cache_dir, str) and cache_dir.strip() != ""
+    ), "cache_dir must be a non-empty string (or omitted to read the .nc files directly)."
+    assert config["lr_decay_steps"] > 0 and 0 < config["lr_decay_rate"] <= 1
     return config
+
+
+CHECKPOINT_METRIC = "val_AUCPR"
+
+
+def best_checkpoint_callback():
+    """
+    Keeps the epoch with the best val_AUCPR plus the last epoch (last.ckpt, for resuming).
+    AUCPR rather than AUC because tornadoes are ~6% of samples: AUCPR tracks how well the rare
+    positives are found, while AUC can look good with poor precision.
+    """
+    return pl.callbacks.ModelCheckpoint(
+        monitor=CHECKPOINT_METRIC,
+        mode="max",
+        save_top_k=1,
+        save_last=True,
+        filename="best-epoch{epoch:02d}-" + CHECKPOINT_METRIC + "{" + CHECKPOINT_METRIC + ":.4f}",
+        auto_insert_metric_name=False,
+    )
 
 
 def train(logger, data_root, training_config):
@@ -309,23 +345,44 @@ def train(logger, data_root, training_config):
         "w2": config["w2"],
         "wW": config["wW"],
     }
-    train_loader = TornadoDataLoader().get_dataloader(
-        data_root,
-        data_type="train",
-        years=config["train_years"],
-        batch_size=config["batch_size"],
-        weights=weights,
-        workers=config["nworkers"],
-        tilt_last=False,  # the model expects [batch, tilt, az, rng]
-    )
-    val_loader = TornadoDataLoader().get_dataloader(
-        data_root,
-        data_type="test",
-        years=config["val_years"],
+    common = dict(
         batch_size=config["batch_size"],
         workers=config["nworkers"],
         tilt_last=False,  # the model expects [batch, tilt, az, rng]
+        cache_dir=config.get("cache_dir"),
     )
+    val_fraction = config.get("val_fraction", 0.0)
+    if val_fraction > 0:
+        # Validate on held-out storm episodes from the train split, leaving the test split
+        # untouched for the final, unbiased test_* scores.
+        logger.debug(f"Holding out {val_fraction:.0%} of train-split episodes for validation")
+        split = dict(holdout_fraction=val_fraction)
+        train_loader = TornadoDataLoader().get_dataloader(
+            data_root,
+            "train",
+            config["train_years"],
+            weights=weights,
+            subset="fit",
+            **split,
+            **common,
+        )
+        val_loader = TornadoDataLoader().get_dataloader(
+            data_root, "train", config["train_years"], subset="holdout", **split, **common
+        )
+    else:
+        # Legacy behaviour: validate on the test split. Choosing the best epoch on it makes the
+        # val_* (and any test_* on the same years) scores optimistic.
+        train_loader = TornadoDataLoader().get_dataloader(
+            data_root, "train", config["train_years"], weights=weights, **common
+        )
+        val_loader = TornadoDataLoader().get_dataloader(
+            data_root, "test", config["val_years"], **common
+        )
+    test_loader = None
+    if config.get("test_years"):
+        test_loader = TornadoDataLoader().get_dataloader(
+            data_root, "test", config["test_years"], **common
+        )
 
     # Instantiate Model
     logger.debug("Instantiating model")
@@ -341,9 +398,10 @@ def train(logger, data_root, training_config):
         tracking_uri=config.get("mlflow_tracking_uri"),
     )
     mlflow_logger.log_hyperparams(config)
+    checkpoint = best_checkpoint_callback()
     trainer = pl.Trainer(
         logger=[tb_logger, mlflow_logger],
-        callbacks=[pl.callbacks.LearningRateMonitor(logging_interval="epoch")],
+        callbacks=[pl.callbacks.LearningRateMonitor(logging_interval="epoch"), checkpoint],
         accelerator="auto",
         devices=config["devices"],
         num_sanity_val_steps=0,
@@ -353,3 +411,18 @@ def train(logger, data_root, training_config):
     # Train the model
     trainer.fit(model, train_dataloaders=train_loader, val_dataloaders=val_loader)
     logger.debug("Completed Training.")
+    logger.debug(
+        f"Best checkpoint: {checkpoint.best_model_path} "
+        f"({CHECKPOINT_METRIC}={checkpoint.best_model_score})"
+    )
+    if trainer.is_global_zero and checkpoint.best_model_score is not None:
+        run_id = mlflow_logger.run_id
+        mlflow_logger.experiment.set_tag(run_id, "best_checkpoint", checkpoint.best_model_path)
+        mlflow_logger.experiment.log_metric(
+            run_id, f"best_{CHECKPOINT_METRIC}", float(checkpoint.best_model_score)
+        )
+
+    if test_loader is not None:
+        # Score the best epoch (not the last one) on the test split; logs test_* metrics.
+        logger.debug(f"Testing best checkpoint on test split, years {config['test_years']}")
+        trainer.test(model, dataloaders=test_loader, ckpt_path="best")

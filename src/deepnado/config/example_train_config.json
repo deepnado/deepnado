@@ -20,7 +20,7 @@
     "loss":"cce",
     "head":"maxpool",
     "mlflow_name": "dev",
-    "mlflow_tracking_uri": "file:./mlruns",
+    "mlflow_tracking_uri": "sqlite:///mlflow.db",
     "job_name":"dev_run",
     "log_dir": "./sample_run_logdir/",
     "devices": -1

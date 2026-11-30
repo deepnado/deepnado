@@ -18,7 +18,27 @@ pytest tests/unit/test_dataloader.py -k data_loader   # a single test
 black . --config=pyproject.toml             # format (line length 100)
 flake8 . --config=.flake8                   # lint (max line 110; tests/ and venv/ excluded)
 deepnado -v -c src/deepnado/config/example_train_config.json -d /path/to/tornet_data
+deepnado-cache -d /path/to/tornet_data -o /path/to/cache --split train --years 2020   # build sample cache
 ```
+
+## Training configs (`config/`)
+
+`config/` at the repo root (not the `src/deepnado/config/` package) holds the training configs for
+this machine. Use them for test runs, and put every new config there too (not in the repo root). The existing ones:
+
+- `config/config.json`: 15 epochs on 2020 (validated on test 2020), batch size 2. Dev run, MLflow
+  experiment `dev`.
+- `config/e2e_config.json`: quick end-to-end check, 2 epochs on 2020 (validated on test 2020).
+- `config/large_e2e_config.json`: larger run, 8 epochs on train 2016–2020, validated on test
+  2021–2022 (~4 min/epoch on the 6 GPUs).
+
+All of them use the MLflow server in their `mlflow_tracking_uri` and the sample cache at
+`/home/reedjo/tornet_cache` (train 2016–2020, test 2020–2022 are built). A config that uses other
+years needs those years cached first (`deepnado-cache`, see Commands). Run from the repo root so
+`.dnrc` supplies the data root, or pass `-d /opt/tornet_data`:
+`deepnado -v -c config/e2e_config.json`. All three set `log_dir` to `./logs`, so TensorBoard logs and
+checkpoints land in `logs/<job_name>/version_N/` under the directory you run from. `config/` is
+version controlled; `logs/` is gitignored.
 
 ## Layout and data flow
 
@@ -28,16 +48,29 @@ deepnado -v -c src/deepnado/config/example_train_config.json -d /path/to/tornet_
   `config.py` (`ApplicationConfig`, which finds `.dnrc` in the current directory and then `~`),
   `file_parser.py` (reads the `[DEEPNADO] dataroot=` INI file).
 - `data/`: `utils.query_catalog` filters `<data_root>/catalog.csv` by `type` (train/test) and by
-  year, then shuffles the result. `dataset.TornadoDataset` reads one `.nc` file with xarray and
-  returns a dict of numpy arrays. `loader.TornadoDataLoader.get_dataloader` chains the transforms
+  year, optionally keeps only the `fit` or `holdout` subset (whole `episode_id`s, assigned by a
+  crc32 hash in `in_holdout`), then shuffles the result. `dataset.TornadoDataset` reads one `.nc` file with netCDF4
+  (not xarray, which was ~2.6x slower) and returns a dict of numpy arrays; `tests/unit/test_dataset.py`
+  checks it against the old xarray reader (`tests/unit/xarray_reference.py`). `cache.py` builds
+  (`deepnado-cache`, entry point `deepnado.data.cache:main`) and reads (`CachedTornadoDataset`) an
+  uncompressed float16 memmap cache of the last frame of each sample, one
+  `<cache_dir>/<split>/<year>/` directory each; it returns the same dict as `TornadoDataset`. `loader.TornadoDataLoader.get_dataloader` chains the transforms
   numpy→torch → drop the time dimension → add coordinates (r, 1/r) → split into (x, y) → optional
-  sample weights, then wraps everything in a torch `DataLoader`. Transforms that take arguments are
+  sample weights, then wraps everything in a torch `DataLoader` (persistent workers, pinned memory).
+  Passing `cache_dir` swaps in `CachedTornadoDataset`. Transforms that take arguments are
   classes rather than closures so they can be pickled for worker processes.
 - `models/baseline.py`: `TornadoLikelihood` is a stack of VGG-style blocks built from `CoordConv2D`
   layers, and it outputs a 1-channel likelihood map. `models/coordconv.py` is copied verbatim from
   mit-ll/tornet (it keeps the MIT notice and has per-file flake8 ignores), so don't restyle it.
 - `trainer.py`: `LightningWrapper` max-pools the likelihood map into logits, turns them into
-  2-class logits `[-z, z]`, and applies the configured loss. `validate_log_config` asserts that the
+  2-class logits `[-z, z]`, and applies the configured loss. The `w*` sample weights scale the
+  training loss as `mean(w * loss)` (cce only; validation is unweighted). The LR schedule is a
+  per-step `LambdaLR`, `lr * lr_decay_rate ** (step / lr_decay_steps)` (Keras `ExponentialDecay`).
+  Epoch-level torchmetrics (AUC, AUCPR, accuracy, precision, recall, F1, PosRate, MeanProb) are
+  logged as `train_*`/`val_*`. `train()` keeps the best-`val_AUCPR` checkpoint plus `last.ckpt`
+  (`best_checkpoint_callback`), records the best path/score in MLflow, and, if `test_years` is set,
+  runs `trainer.test(ckpt_path="best")` on the test split (`test_*` metrics). With `val_fraction`
+  set, validation comes from held-out train-split episodes instead of the test split. `validate_log_config` asserts that the
   JSON config is well formed. `train()` logs to TensorBoard and MLflow.
 - `plotting/`: polar radar plots (`plot.py`), with colormaps in `legacy.py` and `cmaps.pkl`.
 - `common/constants.py`: radar variable names, `CHANNEL_MIN_MAX` normalization ranges, and the log
@@ -47,8 +80,12 @@ deepnado -v -c src/deepnado/config/example_train_config.json -d /path/to/tornet_
 ## Gotchas
 
 - The MLflow tracking URI comes from the optional `mlflow_tracking_uri` key in the training JSON.
-  If it's missing, MLflow falls back to `$MLFLOW_TRACKING_URI` and then to `./mlruns`.
-- `train()` reads training data from the `train` split and validation data from the `test` split.
+  If it's missing, MLflow falls back to `$MLFLOW_TRACKING_URI` and then to `./mlruns`. MLflow is
+  unpinned, and 3.x rejects the `file:` store (`MLFLOW_ALLOW_FILE_STORE=true` overrides), so use
+  `sqlite:///...` for local runs and tests.
+- `train()` reads training data from the `train` split and, unless `val_fraction` is set,
+  validation data from the `test` split. Checkpoint selection uses `val_AUCPR`, so `val_*` is
+  optimistic; report `test_*` from a `val_fraction` run.
   The bundled sample data (`tests/unit/resources`, mirrored in `scripts/resources`) holds only 4
   `test` files from 2020, so a training run against it gets an empty training set.
 - Running `deepnado` without `-c` raises `AttributeError`, because `_training_config_path` is only
@@ -64,9 +101,19 @@ deepnado -v -c src/deepnado/config/example_train_config.json -d /path/to/tornet_
   helper that bumps `VERSION.txt` and computes RC numbers from (Test)PyPI.
 - `matplotlib` and `torchmetrics` are imported but not listed in `requirements.txt`. They currently
   arrive as transitive dependencies of mlflow and lightning.
+- Data loading, not the GPUs, is usually the bottleneck (zlib decompression of `.nc` files). Use
+  `cache_dir` for real runs. The cache holds only the last frame (`n_frames=1`), indexes samples by
+  their path relative to the data root, and doesn't track changes to the reader: rebuild it (delete
+  the year directory) if `_read_file` changes what it returns. A year directory without its
+  `COMPLETE` marker counts as missing.
+- `torch` is pinned to 2.7.1: newer builds drop sm_61, and the dev machine trains on mixed GTX
+  1080/1070 (Pascal) GPUs with DDP. Don't bump it without checking Pascal support.
 - `.dnrc` and `output.txt` are local files. `.dnrc` is gitignored, so never commit either one.
 
 ## Conventions
 
+- Keep the docs up to date. Any change to behaviour, config keys, commands, file layout or
+  dependencies must update `README.md` (including its "Repository layout" tree) and this file in the
+  same change. Docs that no longer match the code count as a bug.
 - Format with black (line length 100) and keep flake8 clean. pre-commit runs both.
 - License: AGPL-3.0.
