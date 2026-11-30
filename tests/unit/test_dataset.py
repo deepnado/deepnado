@@ -38,3 +38,18 @@ class TestDataSet:
 
         # random access
         data = data_set[0]
+
+
+def test_netcdf4_reader_matches_xarray_reference():
+    from tests.unit.xarray_reference import assert_same, read_file_xarray
+
+    root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "resources")
+    files = [os.path.join(root, f) for f in pd.read_csv(os.path.join(root, "catalog.csv")).filename]
+    ds = TornadoDataset(files)
+    for f in files:
+        for n_frames in (1, 4):
+            for tilt_last in (True, False):
+                assert_same(
+                    ds._read_file(f, n_frames=n_frames, tilt_last=tilt_last),
+                    read_file_xarray(f, n_frames=n_frames, tilt_last=tilt_last),
+                )
