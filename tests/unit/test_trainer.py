@@ -2,6 +2,7 @@ import json
 import os
 
 import pytorch_lightning as pl
+import torch
 
 from deepnado.data.loader import TornadoDataLoader
 from deepnado.trainer import LightningWrapper, validate_log_config
@@ -69,3 +70,57 @@ def test_fit_with_final_batch_of_one():
             assert f"{split}_{name}" in trainer.callback_metrics, f"{split}_{name} not logged"
     # All 4 sample files are non-tornadic, so the positive rate must be exactly 0.
     assert trainer.callback_metrics["val_PosRate"].item() == 0.0
+
+
+def _load_config():
+    with open(EXAMPLE_CONFIG) as f:
+        return validate_log_config(json.load(f))
+
+
+def test_compute_loss_applies_sample_weights():
+    module = LightningWrapper(_load_config())
+    logits = torch.tensor([[-1.0, 1.0], [2.0, -2.0], [0.5, -0.5]])
+    y = torch.tensor([0, 0, 1])
+    w = torch.tensor([1.0, 2.0, 0.5], dtype=torch.float64)  # loader yields float64 weights
+
+    per_sample = torch.nn.functional.cross_entropy(logits, y, reduction="none")
+    assert torch.isclose(module._compute_loss(logits, y), per_sample.mean())
+    assert torch.isclose(module._compute_loss(logits, y, w), (per_sample * w.float()).mean())
+
+
+def test_training_step_receives_config_weights():
+    config = _load_config()
+    config["wN"] = 3.0  # all 4 sample files are random nulls, so every weight must be wN
+    weights = {k: config[k] for k in ["wN", "w0", "w1", "w2", "wW"]}
+    train_loader = TornadoDataLoader().get_dataloader(
+        RESOURCE_DIR,
+        "test",
+        years=[2020],
+        batch_size=4,
+        weights=weights,
+        workers=0,
+        tilt_last=False,
+    )
+
+    module = LightningWrapper(config)
+    seen = []
+    original = module._compute_loss
+
+    def spy(logits, y, sample_weights=None):
+        seen.append(sample_weights)
+        return original(logits, y, sample_weights)
+
+    module._compute_loss = spy
+    trainer = pl.Trainer(
+        accelerator="cpu",
+        devices=1,
+        max_epochs=1,
+        logger=False,
+        enable_checkpointing=False,
+        enable_progress_bar=False,
+        limit_val_batches=0,
+    )
+    trainer.fit(module, train_dataloaders=train_loader)
+
+    assert seen and all(w is not None for w in seen)
+    assert torch.all(torch.cat(seen) == 3.0)
