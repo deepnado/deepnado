@@ -135,6 +135,11 @@ uploaded to MLflow). `config/` is version controlled; `logs/` is gitignored.
   their path relative to the data root, and doesn't track changes to the reader: rebuild it (delete
   the year directory) if `_read_file` changes what it returns. A year directory without its
   `COMPLETE` marker counts as missing.
+- Start long runs with `scripts/run_detached.sh <name> deepnado -v -c <config>` (log in
+  `logs/runs/`, survives the session ending) and `scripts/gpu_telemetry.sh` (GPU temp/power in
+  `logs/telemetry/`). A Claude Code background shell dies with the session, and `/tmp` is cleared
+  on reboot. On 2026-11-30 the machine hard-locked under full 6-GPU load (~1 kW) in epoch 14 of
+  the full run, with nothing in the system log; suspect the power supply or heat.
 - `torch` is pinned to 2.7.1: newer builds drop sm_61, and the dev machine trains on mixed GTX
   1080/1070 (Pascal) GPUs with DDP. Don't bump it without checking Pascal support.
 - `.dnrc` and `output.txt` are local files. `.dnrc` is gitignored, so never commit either one.

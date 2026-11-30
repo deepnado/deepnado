@@ -60,6 +60,22 @@ deepnado -v -c config/e2e_config.json
 # Watch training: open the MLflow UI, e.g. http://mnemosyne.local:5555
 ```
 
+### Long runs
+
+A full run takes about 2 hours with all 6 GPUs at full load. Start it detached so it survives the
+SSH (or Claude Code) session that launched it, and record GPU telemetry alongside it:
+
+```bash
+scripts/gpu_telemetry.sh                                     # GPU temp/power every 10 s → logs/telemetry/
+scripts/run_detached.sh full deepnado -v -c config/full_e2e_config.json
+tail -f logs/runs/full-*.log                                 # last line is exit=N when done
+scripts/gpu_telemetry.sh stop
+```
+
+Both write under `logs/` rather than `/tmp`, which is cleared on reboot. Neither helps if the whole
+machine goes down: if that happens, the newest `best-*.ckpt` is still on disk and can be tested on
+its own, logging into the same MLflow run (`MLFlowLogger(run_id=…)` then `trainer.test`).
+
 `-v` matters: the default log level is `critical`, which hides nearly everything.
 
 ## Configs in this repo
@@ -132,6 +148,7 @@ copies of both checkpoints. `logs/`, `mlflow.db` and `mlruns/` are gitignored.
 | `ModuleNotFoundError: boto3` during upload | Old environment | `pip install -e .` |
 | MLflow UI loads but spins forever; browser requests get `403 Cross-origin request blocked` | MLflow 3 server only trusts `localhost` by default | On the server set `MLFLOW_SERVER_ALLOWED_HOSTS` and `MLFLOW_SERVER_CORS_ALLOWED_ORIGINS` to every address the UI is opened at (e.g. `mnemosyne.local:5555` / `http://mnemosyne.local:5555`), then restart it |
 | MLflow API calls fail with 404 on an endpoint | Client `mlflow` newer than the server | Keep them on the same version (`requirements.txt` pins it); upgrade both together |
+| Machine freezes or reboots under full GPU load; the system log just stops, with no error | Power supply or heat. The 6 GPUs draw about 1 kW at their default limits (4 × 180 W, 2 × 151 W) | Check `logs/telemetry/` for the last readings. Lower the limit with `sudo nvidia-smi -pl <watts>` (per GPU: `-i N`); it resets on reboot |
 | CUDA "no kernel image" on GTX 10xx | torch upgraded past 2.7.1 | Reinstall `torch==2.7.1` |
 
 ## Development

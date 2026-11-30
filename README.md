@@ -185,6 +185,8 @@ deepnado/
 │   └── plotting/                 # polar radar plots and colormaps
 ├── tests/unit/                   # pytest suite; sample data in tests/unit/resources
 ├── scripts/                      # developer scratch scripts (not packaged)
+│   ├── run_detached.sh           # run a long job detached, log to logs/runs/
+│   └── gpu_telemetry.sh          # log GPU temperature/power to logs/telemetry/
 ├── pyproject.toml, setup.py, requirements.txt, VERSION.txt
 ├── CLAUDE.md                     # guidance for Claude Code
 └── README.md
@@ -208,6 +210,11 @@ flake8 . --config=.flake8
 The `scripts/` folder is not part of the installed package. Developers use it to try out ideas
 before they move into the CLI. For example, `python scripts/plot_example.py` plots a sample radar
 image (it needs the `plotting` extra and `matplotlib`). See the [scripts README](scripts/README.md).
+
+For long training runs, start the job with `scripts/run_detached.sh <name> deepnado -v -c <config>`.
+It keeps running if the SSH or Claude Code session ends, and logs to `logs/runs/` instead of `/tmp`.
+`scripts/gpu_telemetry.sh` records GPU temperature and power draw every 10 s to `logs/telemetry/`,
+so the readings before a crash survive it (`scripts/gpu_telemetry.sh stop` ends it).
 
 ## Reference
 
