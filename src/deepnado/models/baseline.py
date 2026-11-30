@@ -2,6 +2,7 @@
 Derived from file at https://github.com/mit-ll/tornet/blob/main/tornet/models/torch/cnn_baseline.py
 """
 
+import math
 from typing import Dict, List, Tuple, Any
 import numpy as np
 
@@ -19,8 +20,8 @@ class TornadoLikelihood(nn.Module):
 
     def __init__(
         self,
-        shape: Tuple[int] = (120, 240, 2),  # (2,120,240),
-        c_shape: Tuple[int] = (120, 240, 2),  # (2,120,240),
+        shape: Tuple[int] = (2, 120, 240),  # (tilt, az, rng): channels first
+        c_shape: Tuple[int] = (2, 120, 240),  # (coord channels, az, rng)
         input_variables: List[str] = ALL_VARIABLES,
         start_filters: int = 64,
         background_flag: float = -3.0,
@@ -125,9 +126,13 @@ class NormalizeVariable(nn.Module):
 
 
 def maxpool2d_same(x, kernel_size, stride=1, dilation=1):
-    # Calculate padding
-    pad_h = max((x.size(2) - 1) * stride + (kernel_size - 1) * dilation + 1 - x.size(2), 0)
-    pad_w = max((x.size(3) - 1) * stride + (kernel_size - 1) * dilation + 1 - x.size(3), 0)
+    # TF-style "same" padding: output size is ceil(input / stride), so the padding must be
+    # computed from the output size (computing it from the input size made stride-2 pooling
+    # pad by the full input and never downsample).
+    out_h = math.ceil(x.size(2) / stride)
+    out_w = math.ceil(x.size(3) / stride)
+    pad_h = max((out_h - 1) * stride + (kernel_size - 1) * dilation + 1 - x.size(2), 0)
+    pad_w = max((out_w - 1) * stride + (kernel_size - 1) * dilation + 1 - x.size(3), 0)
     pad_top = pad_h // 2
     pad_bottom = pad_h - pad_top
     pad_left = pad_w // 2
