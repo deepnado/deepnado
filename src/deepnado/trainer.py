@@ -6,16 +6,35 @@ from deepnado.data.loader import TornadoDataLoader
 from torch.optim.lr_scheduler import StepLR
 import torch.nn.functional as F
 from torchmetrics import (
+    MeanMetric,
     MetricCollection,
     Metric,
-    AUROC,
     Precision,
     Recall,
     ConfusionMatrix,
 )
+from torchmetrics.classification import (
+    BinaryAccuracy,
+    BinaryAUROC,
+    BinaryAveragePrecision,
+    BinaryF1Score,
+    BinaryPrecision,
+    BinaryRecall,
+)
 
 
 from deepnado.models.baseline import TornadoLikelihood
+
+
+class _MeanOf(MeanMetric):
+    """Mean of either the predictions or the targets passed to update(preds, target)."""
+
+    def __init__(self, which):
+        super().__init__()
+        self.which = which
+
+    def update(self, preds, target):
+        super().update((preds if self.which == "preds" else target).float())
 
 
 # Custom wrapper to handle logits
@@ -108,16 +127,22 @@ class LightningWrapper(pl.LightningModule):
             )  # probably need to convert labels to -1, 1 if using this?
         elif config["loss"] == "mae":
             self.loss = nn.L1Loss()
+        # Binary metrics on the tornado probability p = softmax([-z, z])[:, 1]. They are logged
+        # as Metric objects, so Lightning computes them over the whole epoch and syncs them
+        # across DDP ranks (instead of averaging per-batch values, which is wrong for AUC).
         metrics = MetricCollection(
             {
-                "AUC": FromLogitsMetric(AUROC(task="multiclass", num_classes=2), from_logits=True),
-                # "AUCPR": FromLogitsMetric(AUROC(task="binary", average="macro"), from_logits=True),
-                # "BinaryAccuracy": FromLogitsMetric(Accuracy(task="binary"), from_logits=True),
-                # "ConfusionMatrix": ConfusionMatrixMetrics(task="multiclass", num_classes=2),
-                # "Precision": FromLogitsMetric(Precision(task="binary"), from_logits=True),
-                # "Recall": FromLogitsMetric(Recall(task="binary"), from_logits=True),
-                # "F1": F1Score(from_logits=True)
-            }
+                "AUC": BinaryAUROC(),
+                "AUCPR": BinaryAveragePrecision(),
+                "Accuracy": BinaryAccuracy(),
+                "Precision": BinaryPrecision(),
+                "Recall": BinaryRecall(),
+                "F1": BinaryF1Score(),
+                # Diagnostics: how often tornadoes occur vs. how often the model predicts them.
+                "PosRate": _MeanOf("target"),
+                "MeanProb": _MeanOf("preds"),
+            },
+            compute_groups=False,
         )
         self.train_metrics = metrics.clone(prefix="train_")
         self.valid_metrics = metrics.clone(prefix="val_")
@@ -128,11 +153,12 @@ class LightningWrapper(pl.LightningModule):
 
     def training_step(self, batch, _):
         batch = batch[0]
-        y = torch.squeeze(batch.pop("label"))  # [batch]
+        y = batch.pop("label").reshape(-1)  # [batch]
         logits = self.model(batch)  # [batch,1,L,W]
         logits = F.max_pool2d(logits, kernel_size=logits.size()[2:])  # [batch,1,1,1]
         logits = torch.cat((-logits, logits), axis=1)  # [batch,2,1,1]
-        logits = torch.squeeze(logits)  # [batch,2] for binary classification
+        # flatten (not squeeze) so a final batch of size 1 keeps its batch dim
+        logits = torch.flatten(logits, start_dim=1)  # [batch,2] for binary classification
         loss = self.loss(logits, y)
 
         # Logging..
@@ -146,10 +172,7 @@ class LightningWrapper(pl.LightningModule):
             sync_dist=True,
         )
         if self.train_metrics:
-            met_out = self.train_metrics(logits, y)  # logits[:,1],y)
-            self.log_dict(
-                met_out, on_step=False, on_epoch=True, prog_bar=True, logger=True, sync_dist=True
-            )
+            self._log_metrics(self.train_metrics, y, logits)
         return loss
 
     def validation_step(self, batch, _):
@@ -187,19 +210,21 @@ class LightningWrapper(pl.LightningModule):
         return loss
 
     def _shared_eval(self, batch):
-        y = torch.squeeze(batch["label"])  # [batch]
+        y = batch["label"].reshape(-1)  # [batch]
         logits = self.model(batch)  # [batch,1,L,W]
         logits = F.max_pool2d(logits, kernel_size=logits.size()[2:])  # [batch,1,1,1]
         logits = torch.cat((-logits, logits), axis=1)  # [batch,2,1,1]
-        logits = torch.squeeze(logits)  # [batch,2] for binary classification
+        # flatten (not squeeze) so a final batch of size 1 keeps its batch dim
+        logits = torch.flatten(logits, start_dim=1)  # [batch,2] for binary classification
         loss = self.loss(logits, y)
         return y, logits, loss
 
     def _log_metrics(self, metrics, y, logits):
-        met_out = metrics(logits, y)  # logits[:,1],y)
-        self.log_dict(
-            met_out, on_step=False, on_epoch=True, prog_bar=True, logger=True, sync_dist=True
-        )
+        probs = torch.softmax(logits.detach(), dim=1)[:, 1]  # P(tornado), [batch]
+        metrics.update(probs, y.int())
+        # Logging the Metric objects (not values) makes Lightning compute them once per epoch
+        # over all samples and sync them across ranks itself, so sync_dist is not needed.
+        self.log_dict(metrics, on_step=False, on_epoch=True, prog_bar=False, logger=True)
 
     def configure_optimizers(self):
         optimizer = optim.Adam(self.parameters(), lr=self.lr, weight_decay=self.weight_decay)
@@ -274,6 +299,7 @@ def train(logger, data_root, training_config):
         batch_size=config["batch_size"],
         weights=weights,
         workers=config["nworkers"],
+        tilt_last=False,  # the model expects [batch, tilt, az, rng]
     )
     val_loader = TornadoDataLoader().get_dataloader(
         data_root,
@@ -281,6 +307,7 @@ def train(logger, data_root, training_config):
         years=config["val_years"],
         batch_size=config["batch_size"],
         workers=config["nworkers"],
+        tilt_last=False,  # the model expects [batch, tilt, az, rng]
     )
 
     # Instantiate Model
@@ -299,6 +326,7 @@ def train(logger, data_root, training_config):
     mlflow_logger.log_hyperparams(config)
     trainer = pl.Trainer(
         logger=[tb_logger, mlflow_logger],
+        callbacks=[pl.callbacks.LearningRateMonitor(logging_interval="epoch")],
         accelerator="auto",
         devices=config["devices"],
         num_sanity_val_steps=0,

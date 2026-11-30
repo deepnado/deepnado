@@ -54,9 +54,11 @@ deepnado -v -c src/deepnado/config/example_train_config.json -d /path/to/tornet_
 - Running `deepnado` without `-c` raises `AttributeError`, because `_training_config_path` is only
   set when a config is provided.
 - The default log level is `critical`, so pass `-v` to see any output.
-- Tensor layout: the loader defaults to `tilt_last=True`, which gives `[batch, az, rng, tilt]`,
-  and `train()` uses that default. `TornadoLikelihood.forward` says it expects
-  `[batch, tilt, az, rng]`. Check this mismatch before changing the model or loader.
+- Tensor layout: the model expects channels-first `[batch, tilt, az, rng]` (default
+  `shape=(2, 120, 240)`), so `train()` passes `tilt_last=False` to the loader. The loader's own
+  default is still `tilt_last=True` (`[batch, az, rng, tilt]`), so pass `tilt_last=False` anywhere
+  else you feed the model. The wrong layout still runs without error but cannot learn (AUC 0.5);
+  `tests/unit/test_baseline.py` guards the shapes.
 - The version comes from `VERSION.txt` (read by `setup.py`), and `src/deepnado/__init__.py` holds
   `__version__ = "0.0.0"`, which `tests/unit/test_version.py` checks. `version.py` is a release
   helper that bumps `VERSION.txt` and computes RC numbers from (Test)PyPI.
