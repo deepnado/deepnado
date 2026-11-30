@@ -71,6 +71,7 @@ Configs for this machine live in `config/` at the repo root (version-controlled)
 | `config/config.json` | Dev run: 15 epochs on 2020, batch size 2, MLflow experiment `dev` |
 | `config/e2e_config.json` | Quick end-to-end check: 2 epochs on 2020 |
 | `config/large_e2e_config.json` | 8 epochs on train 2016–2020, validated on test 2021–2022 (~4 min/epoch on 6 GPUs) |
+| `config/full_e2e_config.json` | Full run: 15 epochs on train 2013–2022 with 10% of episodes held out for validation, best checkpoint tested on test 2013–2022 |
 | `src/deepnado/config/example_train_config.json` | Packaged example to copy from |
 
 ## Training config reference

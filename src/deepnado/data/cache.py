@@ -53,6 +53,23 @@ def _year_dir(cache_dir: str, split: str, year: int) -> str:
     return os.path.join(cache_dir, split, str(year))
 
 
+def _catalog_split_years(data_root: str) -> Dict[str, tuple]:
+    """
+    Relative filename -> (split, start_time year), from catalog.csv.
+
+    Cache directories are keyed by the catalog's start_time year, the same year query_catalog
+    and build_year select on. That is not always the year in the file's path: a sample that
+    starts on Dec 31 and ends on Jan 1 sits in the next year's folder.
+    """
+    catalog = pd.read_csv(
+        os.path.join(data_root, "catalog.csv"), usecols=["type", "start_time", "filename"]
+    )
+    years = pd.to_datetime(catalog.start_time).dt.year
+    return {
+        os.path.normpath(f): (t, int(y)) for f, t, y in zip(catalog.filename, catalog.type, years)
+    }
+
+
 # --- building ---------------------------------------------------------------------------------
 
 _worker_state = {}
@@ -160,11 +177,13 @@ class CachedTornadoDataset(Dataset):
         self._meta = {}  # year dir -> metadata dict
         self._arrays = {}  # year dir -> (radar, mask) memmaps, opened lazily in each worker
         index = {}  # year dir -> {relative filename: row}
+        split_years = _catalog_split_years(data_root)
 
         self.items = []
         for path in file_list:
             rel = os.path.relpath(path, data_root)
-            split, year = rel.split(os.sep)[:2]
+            # Fall back to the path's folders for files missing from the catalog.
+            split, year = split_years.get(os.path.normpath(rel), rel.split(os.sep)[:2])
             ydir = _year_dir(cache_dir, split, int(year))
             if ydir not in index:
                 if not os.path.exists(os.path.join(ydir, "COMPLETE")):
