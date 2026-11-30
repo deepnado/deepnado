@@ -4,6 +4,9 @@ A PyTorch / PyTorch Lightning tornado-detection model built on the
 [TorNet](https://github.com/mit-ll/tornet) dataset and modeled on the TorNet CNN baseline. It
 classifies NEXRAD radar samples (stored as netCDF) as tornadic or non-tornadic.
 
+For how the system works (data pipeline, model, training and evaluation, design decisions), see the
+[system design docs](docs/README.md).
+
 ## Quickstart
 
 ```bash
@@ -150,6 +153,7 @@ with an error that gives the command to build it.
 ```
 deepnado/
 ├── config/                       # training configs used for test runs; new configs go here
+├── docs/                         # system design documents (start at docs/README.md)
 ├── logs/                         # TensorBoard logs and checkpoints (log_dir "./logs"); gitignored
 ├── src/deepnado/
 │   ├── deepnado.py               # CLI entry point (deepnado)
