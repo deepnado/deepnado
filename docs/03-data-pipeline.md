@@ -115,7 +115,10 @@ flowchart LR
     DONE -.-> REL
 ```
 
-On-disk layout, one directory per split and year:
+On-disk layout, one directory per split and year. The year is the sample's catalog `start_time`
+year, the same year `train_years` and `--years` select on. It is usually, but not always, the year
+in the file's path: two samples that start at 23:50 on 2021-12-31 are stored in `train/2022/` but
+belong to the 2021 cache.
 
 ```
 <cache_dir>/train/2020/

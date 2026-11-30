@@ -31,10 +31,14 @@ this machine. Use them for test runs, and put every new config there too (not in
 - `config/e2e_config.json`: quick end-to-end check, 2 epochs on 2020 (validated on test 2020).
 - `config/large_e2e_config.json`: larger run, 8 epochs on train 2016–2020, validated on test
   2021–2022 (~4 min/epoch on the 6 GPUs).
+- `config/full_e2e_config.json`: full run on every year. Trains on the train split for 2013–2022
+  with 10% of storm episodes held out for validation (`val_fraction`), then scores the best
+  checkpoint on the whole test split, 2013–2022. 15 epochs, batch size 32. Its `test_*` metrics
+  are the unbiased ones to report.
 
 All of them use the MLflow server in their `mlflow_tracking_uri` (with artifacts in the MinIO store
 at `mlflow_s3_endpoint_url`) and the sample cache at
-`/home/reedjo/tornet_cache` (train 2016–2020, test 2020–2022 are built). A config that uses other
+`/home/reedjo/tornet_cache` (train and test, all years 2013–2022, are built). A config that uses other
 years needs those years cached first (`deepnado-cache`, see Commands). Run from the repo root so
 `.dnrc` supplies the data root, or pass `-d /opt/tornet_data`:
 `deepnado -v -c config/e2e_config.json`. All three set `log_dir` to `./logs`, so checkpoints land
@@ -124,7 +128,10 @@ uploaded to MLflow). `config/` is version controlled; `logs/` is gitignored.
   `__version__ = "0.0.0"`, which `tests/unit/test_version.py` checks. `version.py` is a release
   helper that bumps `VERSION.txt` and computes RC numbers from (Test)PyPI.
 - Data loading, not the GPUs, is usually the bottleneck (zlib decompression of `.nc` files). Use
-  `cache_dir` for real runs. The cache holds only the last frame (`n_frames=1`), indexes samples by
+  `cache_dir` for real runs. Cache year directories are keyed by the catalog's `start_time` year
+  (the same year `query_catalog` selects on), not the year in the file's path: 2 samples start on
+  2021-12-31 but live in `train/2022/`, and `CachedTornadoDataset` looks them up in `train/2021`.
+  The cache holds only the last frame (`n_frames=1`), indexes samples by
   their path relative to the data root, and doesn't track changes to the reader: rebuild it (delete
   the year directory) if `_read_file` changes what it returns. A year directory without its
   `COMPLETE` marker counts as missing.

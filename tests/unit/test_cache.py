@@ -63,3 +63,25 @@ def test_loader_uses_cache(cache_dir):
 def test_missing_cache_is_a_clear_error(tmp_path):
     with pytest.raises(FileNotFoundError, match="deepnado-cache"):
         CachedTornadoDataset(_files(), str(tmp_path), RESOURCE_DIR)
+
+
+def test_sample_crossing_new_year_is_read_from_its_start_time_year(tmp_path):
+    """A sample starting Dec 31 sits in the next year's folder but is selected, and cached, by
+    its catalog start_time year. The reader must look it up under that year too."""
+    import shutil
+
+    root = tmp_path / "data"
+    shutil.copytree(os.path.join(RESOURCE_DIR, "test"), root / "test")
+    cat = pd.read_csv(os.path.join(RESOURCE_DIR, "catalog.csv"))
+    cat.loc[0, "start_time"] = "2019-12-31 23:50:00"  # file stays in test/2020/
+    cat.to_csv(root / "catalog.csv", index=False)
+    cache = str(tmp_path / "cache")
+    build_year(str(root), cache, "test", 2019, workers=1)
+    build_year(str(root), cache, "test", 2020, workers=1)
+
+    for years, n in (([2019], 1), ([2020], 3), ([2019, 2020], 4)):
+        loader = TornadoDataLoader().get_dataloader(
+            str(root), "test", years=years, batch_size=1, workers=0, cache_dir=cache
+        )
+        assert len(loader.dataset) == n
+        assert len(list(loader)) == n
