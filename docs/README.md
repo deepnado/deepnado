@@ -36,15 +36,14 @@ flowchart LR
     end
     subgraph Outputs
         CKPT[("Checkpoints<br/>logs/…/checkpoints")]
-        TB[("TensorBoard logs")]
-        MLF[("MLflow server")]
+        MLF[("MLflow server<br/>metrics, charts, images,<br/>checkpoint copies")]
     end
     NC --> CACHE --> DATA
     NC --> DATA
     CFG --> TRAIN
     DATA --> TRAIN
     MODEL <--> TRAIN
-    TRAIN --> CKPT & TB & MLF
+    TRAIN --> CKPT & MLF
 ```
 
 ## Glossary

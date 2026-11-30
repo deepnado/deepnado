@@ -11,6 +11,18 @@ pip install -e .[test]          # add [plotting] for PyQt5
 pytest                          # runs against the 4 sample files in tests/unit/resources
 ```
 
+To upload images and checkpoints to an MLflow server whose artifact store is MinIO/S3, put the
+store's access key on the training machine (never in a config or in git):
+
+```ini
+# ~/.aws/credentials  (chmod 600)
+[default]
+aws_access_key_id = <key>
+aws_secret_access_key = <secret>
+```
+
+and set `mlflow_s3_endpoint_url` in the training config (e.g. `http://mnemosyne.local:9000`).
+
 Point deepnado at the TorNet data root (the directory containing `catalog.csv`) with a `.dnrc` in
 the directory you run from, or in `~`:
 
@@ -31,7 +43,7 @@ flowchart TB
     C -- yes --> E
     D --> E["Write or copy a config in config/"]
     E --> F["deepnado -v -c config/my.json"]
-    F --> G["Watch: tensorboard --logdir logs<br/>or the MLflow UI"]
+    F --> G["Watch in the MLflow UI<br/>metrics, charts, radar images"]
     G --> H["Read test_* from the best checkpoint"]
 ```
 
@@ -45,8 +57,7 @@ deepnado-cache -d /opt/tornet_data -o ~/tornet_cache --split test  --years 2021 
 # Train (run from the repo root so .dnrc and the relative log_dir resolve)
 deepnado -v -c config/e2e_config.json
 
-# Watch training
-tensorboard --logdir logs
+# Watch training: open the MLflow UI, e.g. http://mnemosyne.local:5555
 ```
 
 `-v` matters: the default log level is `critical`, which hides nearly everything.
@@ -83,26 +94,26 @@ Configs for this machine live in `config/` at the repo root (version-controlled)
 | `wN`, `w0`, `w1`, `w2`, `wW` | yes | float | Sample weights for null, EF0, EF1, EF2+, warning |
 | `cache_dir` | no | path | Read from the `deepnado-cache` cache |
 | `mlflow_name` | yes | str | MLflow experiment name |
-| `job_name` | yes | non-empty str | MLflow run name and TensorBoard subdirectory |
-| `log_dir` | yes | path | TensorBoard/checkpoint root |
+| `job_name` | yes | non-empty str | MLflow run name and checkpoint subdirectory |
+| `log_dir` | yes | path | Local checkpoint root |
 | `mlflow_tracking_uri` | no | str | e.g. `http://host:5000`, `sqlite:///mlflow.db`. Falls back to `$MLFLOW_TRACKING_URI`, then `./mlruns`. |
+| `mlflow_s3_endpoint_url` | no | str | S3/MinIO endpoint for artifact uploads; sets `$MLFLOW_S3_ENDPOINT_URL` unless already set |
+| `log_visuals` | no (default `true`) | bool | Log charts and radar images each validation epoch |
+| `mlflow_log_checkpoints` | no (default `true`) | bool | Upload best and last checkpoints when training ends |
 | `devices` | yes | `-1` or list of GPU ids | `-1` uses all GPUs |
 | `start_filters`, `l2_reg` | no | | Present in configs but **currently ignored** |
 
 ## Outputs
 
 ```
-logs/<job_name>/version_N/
-├── events.out.tfevents.*         TensorBoard
-├── hparams.yaml
-└── checkpoints/
-    ├── best-epochNN-val_AUCPR0.xxxx.ckpt
-    └── last.ckpt
+logs/<job_name>/<mlflow run id>/checkpoints/
+├── best-epochNN-val_AUCPR0.xxxx.ckpt
+└── last.ckpt
 ```
 
 Plus an MLflow run under experiment `mlflow_name` holding all config values as parameters, every
-logged metric, the `best_checkpoint` tag and `best_val_AUCPR`. `logs/` and `mlflow.db` are
-gitignored.
+logged metric, the `best_checkpoint` tag and `best_val_AUCPR`, the charts and radar images, and
+copies of both checkpoints. `logs/`, `mlflow.db` and `mlruns/` are gitignored.
 
 ## Troubleshooting
 
@@ -116,6 +127,9 @@ gitignored.
 | AUC stuck at 0.5 | Tilt-last layout fed to the model | Use `tilt_last=False` wherever data reaches the model |
 | GPUs underused, CPU at 100% | zlib decompression | Set `cache_dir` |
 | MLflow rejects `file:` store | MLflow 3.x | Use `sqlite:///…` or a server URI |
+| Upload fails with `NoCredentialsError` or `Could not connect to the endpoint URL` | No MinIO key on this machine, or no endpoint | Fill in `~/.aws/credentials`; set `mlflow_s3_endpoint_url` |
+| `ModuleNotFoundError: boto3` during upload | Old environment | `pip install -e .` |
+| MLflow API calls fail with 404 on an endpoint | Client `mlflow` newer than the server | Keep them on the same version (`requirements.txt` pins it); upgrade both together |
 | CUDA "no kernel image" on GTX 10xx | torch upgraded past 2.7.1 | Reinstall `torch==2.7.1` |
 
 ## Development
@@ -133,7 +147,8 @@ pre-commit install                      # runs both on commit
 | `test_dataset.py` | netCDF4 reader output matches the reference xarray reader |
 | `test_cache.py` | Cached samples equal directly read samples; loader uses the cache; missing-cache error |
 | `test_dataloader.py` | The loader builds and yields batches |
-| `test_holdout.py` | Episode-level holdout is whole-episode and stable; `train()` keeps and tests the best checkpoint |
+| `test_holdout.py` | Episode-level holdout is whole-episode and stable; `train()` keeps and tests the best checkpoint and uploads checkpoints and images |
+| `test_visuals.py` | Charts and radar images render (including edge cases); worst-case selection and DDP padding |
 | `test_baseline.py` | Same-padding max pool downsamples; model uses channels-first layout |
 | `test_trainer.py` | Final batch of size 1, sample-weighted loss, per-step LR decay |
 | `test_version.py` | Package version string |

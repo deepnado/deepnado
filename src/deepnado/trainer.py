@@ -1,5 +1,6 @@
 import pytorch_lightning as pl
 import json
+import os
 import torch
 from torch import optim, nn
 from deepnado.data.loader import TornadoDataLoader
@@ -24,6 +25,7 @@ from torchmetrics.classification import (
 
 
 from deepnado.models.baseline import TornadoLikelihood
+from deepnado.visuals import MlflowVisuals
 
 
 class _MeanOf(MeanMetric):
@@ -193,7 +195,7 @@ class LightningWrapper(pl.LightningModule):
         return loss
 
     def validation_step(self, batch, _):
-        y, logits, loss = self._shared_eval(batch[0])
+        y, logits, loss, maps = self._shared_eval(batch[0])
 
         # Logging..
         self.log(
@@ -207,10 +209,10 @@ class LightningWrapper(pl.LightningModule):
         )
         if self.valid_metrics:
             self._log_metrics(self.valid_metrics, y, logits)
-        return loss
+        return self._eval_outputs(loss, logits, maps)
 
     def test_step(self, batch, _):
-        y, logits, loss = self._shared_eval(batch[0])
+        y, logits, loss, maps = self._shared_eval(batch[0])
 
         # Logging..
         self.log(
@@ -224,17 +226,23 @@ class LightningWrapper(pl.LightningModule):
         )
         if self.test_metrics:
             self._log_metrics(self.test_metrics, y, logits)
-        return loss
+        return self._eval_outputs(loss, logits, maps)
 
     def _shared_eval(self, batch):
         y = batch["label"].reshape(-1)  # [batch]
-        logits = self.model(batch)  # [batch,1,L,W]
-        logits = F.max_pool2d(logits, kernel_size=logits.size()[2:])  # [batch,1,1,1]
+        maps = self.model(batch)  # [batch,1,L,W] likelihood map
+        logits = F.max_pool2d(maps, kernel_size=maps.size()[2:])  # [batch,1,1,1]
         logits = torch.cat((-logits, logits), axis=1)  # [batch,2,1,1]
         # flatten (not squeeze) so a final batch of size 1 keeps its batch dim
         logits = torch.flatten(logits, start_dim=1)  # [batch,2] for binary classification
         loss = self._compute_loss(logits, y)  # validation/test loss is unweighted
-        return y, logits, loss
+        return y, logits, loss, maps
+
+    @staticmethod
+    def _eval_outputs(loss, logits, maps):
+        # Per-sample outputs for the MlflowVisuals callback (charts and radar images).
+        probs = torch.softmax(logits.detach(), dim=1)[:, 1]  # P(tornado), [batch]
+        return {"loss": loss, "probs": probs, "maps": maps.detach()}
 
     def _log_metrics(self, metrics, y, logits):
         probs = torch.softmax(logits.detach(), dim=1)[:, 1]  # P(tornado), [batch]
@@ -305,6 +313,12 @@ def validate_log_config(config):
     assert cache_dir is None or (
         isinstance(cache_dir, str) and cache_dir.strip() != ""
     ), "cache_dir must be a non-empty string (or omitted to read the .nc files directly)."
+    s3_endpoint = config.get("mlflow_s3_endpoint_url")
+    assert s3_endpoint is None or (
+        isinstance(s3_endpoint, str) and s3_endpoint.strip() != ""
+    ), "mlflow_s3_endpoint_url must be a non-empty string (or omitted)."
+    for key in ("log_visuals", "mlflow_log_checkpoints"):
+        assert isinstance(config.get(key, True), bool), f"{key} must be true or false."
     assert config["lr_decay_steps"] > 0 and 0 < config["lr_decay_rate"] <= 1
     return config
 
@@ -312,13 +326,14 @@ def validate_log_config(config):
 CHECKPOINT_METRIC = "val_AUCPR"
 
 
-def best_checkpoint_callback():
+def best_checkpoint_callback(dirpath=None):
     """
     Keeps the epoch with the best val_AUCPR plus the last epoch (last.ckpt, for resuming).
     AUCPR rather than AUC because tornadoes are ~6% of samples: AUCPR tracks how well the rare
     positives are found, while AUC can look good with poor precision.
     """
     return pl.callbacks.ModelCheckpoint(
+        dirpath=dirpath,
         monitor=CHECKPOINT_METRIC,
         mode="max",
         save_top_k=1,
@@ -335,6 +350,11 @@ def train(logger, data_root, training_config):
     # Read the config file
     with open(training_config) as f:
         config = validate_log_config(json.load(f))
+    if config.get("mlflow_s3_endpoint_url"):
+        # Where MLflow uploads artifacts (images, checkpoints) when its artifact store is S3 or
+        # MinIO. An existing environment variable wins. Credentials come from ~/.aws/credentials
+        # or AWS_* variables, never from the config. DDP worker processes inherit the variable.
+        os.environ.setdefault("MLFLOW_S3_ENDPOINT_URL", config["mlflow_s3_endpoint_url"])
 
     # Make the dataset and data loader
     logger.debug("Instantiating data loaders")
@@ -390,18 +410,28 @@ def train(logger, data_root, training_config):
 
     # Instantiate Pytorch lightning trainer
     logger.debug("Beginning training")
-    tb_logger = pl.loggers.TensorBoardLogger(config["log_dir"], name=config["job_name"])
     mlflow_logger = pl.loggers.MLFlowLogger(
         experiment_name=config["mlflow_name"],
         run_name=config["job_name"],
         # None falls back to $MLFLOW_TRACKING_URI, or a local ./mlruns directory if unset.
         tracking_uri=config.get("mlflow_tracking_uri"),
+        # True uploads the best and last checkpoints as run artifacts when training ends.
+        log_model=config.get("mlflow_log_checkpoints", True),
     )
     mlflow_logger.log_hyperparams(config)
-    checkpoint = best_checkpoint_callback()
+    # <log_dir>/<job_name>/<MLflow run id>/checkpoints. Only rank 0 has the run id; Lightning
+    # broadcasts rank 0's dirpath to the other ranks in ModelCheckpoint.setup.
+    checkpoint = best_checkpoint_callback(
+        os.path.join(
+            config["log_dir"], config["job_name"], str(mlflow_logger.run_id), "checkpoints"
+        )
+    )
+    callbacks = [pl.callbacks.LearningRateMonitor(logging_interval="epoch"), checkpoint]
+    if config.get("log_visuals", True):
+        callbacks.append(MlflowVisuals(mlflow_logger, gallery_dataset=val_loader.dataset))
     trainer = pl.Trainer(
-        logger=[tb_logger, mlflow_logger],
-        callbacks=[pl.callbacks.LearningRateMonitor(logging_interval="epoch"), checkpoint],
+        logger=[mlflow_logger],
+        callbacks=callbacks,
         accelerator="auto",
         devices=config["devices"],
         num_sanity_val_steps=0,

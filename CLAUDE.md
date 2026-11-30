@@ -32,13 +32,14 @@ this machine. Use them for test runs, and put every new config there too (not in
 - `config/large_e2e_config.json`: larger run, 8 epochs on train 2016–2020, validated on test
   2021–2022 (~4 min/epoch on the 6 GPUs).
 
-All of them use the MLflow server in their `mlflow_tracking_uri` and the sample cache at
+All of them use the MLflow server in their `mlflow_tracking_uri` (with artifacts in the MinIO store
+at `mlflow_s3_endpoint_url`) and the sample cache at
 `/home/reedjo/tornet_cache` (train 2016–2020, test 2020–2022 are built). A config that uses other
 years needs those years cached first (`deepnado-cache`, see Commands). Run from the repo root so
 `.dnrc` supplies the data root, or pass `-d /opt/tornet_data`:
-`deepnado -v -c config/e2e_config.json`. All three set `log_dir` to `./logs`, so TensorBoard logs and
-checkpoints land in `logs/<job_name>/version_N/` under the directory you run from. `config/` is
-version controlled; `logs/` is gitignored.
+`deepnado -v -c config/e2e_config.json`. All three set `log_dir` to `./logs`, so checkpoints land
+in `logs/<job_name>/<mlflow run id>/checkpoints/` under the directory you run from (and are also
+uploaded to MLflow). `config/` is version controlled; `logs/` is gitignored.
 
 ## Layout and data flow
 
@@ -71,7 +72,15 @@ version controlled; `logs/` is gitignored.
   (`best_checkpoint_callback`), records the best path/score in MLflow, and, if `test_years` is set,
   runs `trainer.test(ckpt_path="best")` on the test split (`test_*` metrics). With `val_fraction`
   set, validation comes from held-out train-split episodes instead of the test split. `validate_log_config` asserts that the
-  JSON config is well formed. `train()` logs to TensorBoard and MLflow.
+  JSON config is well formed. `train()` logs only to MLflow (TensorBoard was dropped): metrics,
+  the config as params, and, with `mlflow_log_checkpoints` (default on), the best and last
+  checkpoints as artifacts. `validation_step`/`test_step` return `{"loss", "probs", "maps"}` for
+  the visuals callback.
+- `visuals.py`: `MlflowVisuals` (a Lightning callback, on unless `log_visuals` is false) collects
+  per-sample probabilities during validation/test, gathers them across DDP ranks, and on rank 0
+  logs charts (PR/ROC, score histograms by category, recall by EF, calibration, confusion) and
+  polar radar images (worst false alarms/misses, a fixed validation gallery) with
+  `MlflowClient.log_image(key=..., step=epoch)`. Figures use matplotlib's object API (no pyplot).
 - `plotting/`: polar radar plots (`plot.py`), with colormaps in `legacy.py` and `cmaps.pkl`.
 - `common/constants.py`: radar variable names, `CHANNEL_MIN_MAX` normalization ranges, and the log
   level map.
@@ -80,9 +89,19 @@ version controlled; `logs/` is gitignored.
 ## Gotchas
 
 - The MLflow tracking URI comes from the optional `mlflow_tracking_uri` key in the training JSON.
-  If it's missing, MLflow falls back to `$MLFLOW_TRACKING_URI` and then to `./mlruns`. MLflow is
-  unpinned, and 3.x rejects the `file:` store (`MLFLOW_ALLOW_FILE_STORE=true` overrides), so use
-  `sqlite:///...` for local runs and tests.
+  If it's missing, MLflow falls back to `$MLFLOW_TRACKING_URI` and then to `./mlruns`. MLflow 3.x
+  rejects the `file:` store (`MLFLOW_ALLOW_FILE_STORE=true` overrides), so use
+  `sqlite:///...` for local runs and tests. With sqlite, artifacts go to `./mlruns` in the current
+  directory, so tests that run `train()` `chdir` into `tmp_path`.
+- Artifacts (images, checkpoints) are uploaded by the client straight to the server's artifact
+  store, which on this machine's server is MinIO (`s3://mlflow/...`). That needs `boto3`,
+  `MLFLOW_S3_ENDPOINT_URL` (set from `mlflow_s3_endpoint_url`), and credentials in
+  `~/.aws/credentials`. Never put credentials in a config or commit them.
+- `mlflow` is pinned to the MLflow server's version (3.18.0 on mnemosyne). Upgrade the client and
+  the server together: a client newer than the server calls endpoints the server doesn't have (a
+  3.x client against the old 2.18 server failed `list_artifacts` with a 404 on
+  `logged-models/search`). Upgrading the server needs `mlflow db upgrade <backend uri>` against its
+  MySQL database (back it up first).
 - `train()` reads training data from the `train` split and, unless `val_fraction` is set,
   validation data from the `test` split. Checkpoint selection uses `val_AUCPR`, so `val_*` is
   optimistic; report `test_*` from a `val_fraction` run.
@@ -99,8 +118,6 @@ version controlled; `logs/` is gitignored.
 - The version comes from `VERSION.txt` (read by `setup.py`), and `src/deepnado/__init__.py` holds
   `__version__ = "0.0.0"`, which `tests/unit/test_version.py` checks. `version.py` is a release
   helper that bumps `VERSION.txt` and computes RC numbers from (Test)PyPI.
-- `matplotlib` and `torchmetrics` are imported but not listed in `requirements.txt`. They currently
-  arrive as transitive dependencies of mlflow and lightning.
 - Data loading, not the GPUs, is usually the bottleneck (zlib decompression of `.nc` files). Use
   `cache_dir` for real runs. The cache holds only the last frame (`n_frames=1`), indexes samples by
   their path relative to the data root, and doesn't track changes to the reader: rebuild it (delete

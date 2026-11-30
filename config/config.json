@@ -25,6 +25,7 @@
     "head": "maxpool",
     "mlflow_name": "dev",
     "mlflow_tracking_uri": "http://mnemosyne.local:5555",
+    "mlflow_s3_endpoint_url": "http://mnemosyne.local:9000",
     "job_name": "dev_run",
     "log_dir": "./logs",
     "devices": -1,

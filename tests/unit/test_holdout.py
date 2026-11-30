@@ -82,7 +82,8 @@ def train_data_root(tmp_path):
     return root
 
 
-def test_train_keeps_best_checkpoint_and_tests_it(train_data_root, tmp_path):
+def test_train_keeps_best_checkpoint_and_tests_it(train_data_root, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)  # MLflow's sqlite store puts artifacts in ./mlruns
     with open(EXAMPLE_CONFIG) as f:
         config = json.load(f)
     config.update(
@@ -125,3 +126,27 @@ def test_train_keeps_best_checkpoint_and_tests_it(train_data_root, tmp_path):
     assert run.data.tags["best_checkpoint"].endswith(".ckpt")
     state = torch.load(run.data.tags["best_checkpoint"], map_location="cpu", weights_only=False)
     assert "state_dict" in state
+    assert os.sep.join([config["job_name"], run.info.run_id, "checkpoints"]) in (
+        run.data.tags["best_checkpoint"]
+    )
+
+    # Checkpoints and the chart/radar images were uploaded as run artifacts.
+    def walk(path=None):
+        for a in client.list_artifacts(run.info.run_id, path):
+            yield from walk(a.path) if a.is_dir else [a.path]
+
+    artifacts = list(walk())
+    assert any(a.endswith("last.ckpt") for a in artifacts), artifacts
+    for key in (
+        "val_pr_roc",
+        "val_score_hist",
+        "val_recall_by_ef",
+        "val_calibration",
+        "val_confusion",
+        "val_false_alarms",
+        "val_misses",
+        "val_gallery",
+        "test_pr_roc",
+        "test_false_alarms",
+    ):
+        assert any(f"/{key}" in a for a in artifacts), f"{key} image not logged"

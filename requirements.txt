@@ -1,11 +1,13 @@
 # Required packages
+boto3  # MLflow uploads artifacts (images, checkpoints) to the MinIO/S3 store
 lightning
-mlflow
+matplotlib  # charts and radar images logged to MLflow (deepnado.visuals)
+mlflow==3.18.0  # keep equal to the MLflow server's version (mnemosyne); upgrade both together
 netCDF4
 numpy>=1.26
 pandas
 pytorch-lightning
 xarray
-tensorboard
 torch==2.7.1  # PyPI build uses CUDA 12.6 and still supports Pascal (sm_61) GPUs; newer builds do not
+torchmetrics
 torchvision==0.22.1

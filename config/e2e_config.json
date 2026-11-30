@@ -25,6 +25,7 @@
     "head": "maxpool",
     "mlflow_name": "e2e",
     "mlflow_tracking_uri": "http://mnemosyne.local:5555",
+    "mlflow_s3_endpoint_url": "http://mnemosyne.local:9000",
     "job_name": "e2e_2020_2ep",
     "log_dir": "./logs",
     "devices": -1,

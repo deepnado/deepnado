@@ -40,7 +40,9 @@ deepnado -v -c my_config.json
 > **MLflow:** runs are sent to the server named by `mlflow_tracking_uri` in the training config.
 > The example config writes runs to a local SQLite file, `./mlflow.db` (recent MLflow versions
 > reject the old `file:./mlruns` store). To use a server, set it to something
-> like `http://my-mlflow-host:5000/`.
+> like `http://my-mlflow-host:5000/`. If the server keeps artifacts in S3 or MinIO, also set
+> `mlflow_s3_endpoint_url` and put the store's access key in `~/.aws/credentials` (never in the
+> config); MLflow needs them to upload the charts, images and checkpoints.
 
 ### Getting the data
 
@@ -98,20 +100,30 @@ See [`example_train_config.json`](src/deepnado/config/example_train_config.json)
 | `head` | `maxpool` |
 | `wN`, `w0`, `w1`, `w2`, `wW` | Sample weights for null, EF0, EF1, EF2+ and warning samples. They scale the training loss (`mean(w * loss)`, `cce` only); validation is unweighted. |
 | `cache_dir` | Optional. Read samples from a cache built by `deepnado-cache` instead of the `.nc` files (see below). |
-| `mlflow_name`, `job_name`, `log_dir` | Experiment tracking: MLflow experiment, run name, TensorBoard directory |
-| `mlflow_tracking_uri` | Optional. Where MLflow sends runs, e.g. `http://host:5000/` or `file:./mlruns`. If you leave it out, MLflow uses `$MLFLOW_TRACKING_URI`, or `./mlruns` when that isn't set. |
+| `mlflow_name`, `job_name`, `log_dir` | Experiment tracking: MLflow experiment, run name, and the local directory for checkpoints |
+| `mlflow_tracking_uri` | Optional. Where MLflow sends runs, e.g. `http://host:5000/` or `sqlite:///mlflow.db`. If you leave it out, MLflow uses `$MLFLOW_TRACKING_URI`, or `./mlruns` when that isn't set. |
+| `mlflow_s3_endpoint_url` | Optional. S3/MinIO endpoint for MLflow artifact uploads, e.g. `http://host:9000`. Sets `$MLFLOW_S3_ENDPOINT_URL` unless it's already set. |
+| `log_visuals` | Optional, default `true`. Log charts and radar images to MLflow (see below). |
+| `mlflow_log_checkpoints` | Optional, default `true`. Upload the best and last checkpoints to MLflow when training ends. |
 | `devices` | `-1` uses every available device; a list such as `[0, 1]` picks specific GPUs |
 
-Logs go to both TensorBoard (`tensorboard --logdir <log_dir>`) and MLflow. Each epoch logs loss,
-AUC, AUCPR, accuracy, precision, recall, F1, positive rate and mean predicted probability for
-`train_` and `val_`, plus the learning rate.
+Everything is logged to MLflow. Each epoch logs loss, AUC, AUCPR, accuracy, precision, recall,
+F1, positive rate and mean predicted probability for `train_` and `val_`, plus the learning rate.
+
+With `log_visuals` on (the default), each validation epoch also logs images, with the epoch as the
+step so the MLflow UI can scrub through them: precision-recall and ROC curves, score histograms
+by sample type (TOR/WRN/NUL), recall by EF rating, a calibration plot, a confusion matrix, the
+worst false alarms and misses, and a fixed gallery of validation samples showing reflectivity,
+velocity and the model's per-cell tornado probability. The final test pass logs the same charts
+and worst cases with a `test_` prefix.
 
 ### Checkpoints and honest test scores
 
-Each run keeps two checkpoints under `<log_dir>/<job_name>/version_N/checkpoints/`: the epoch with
+Each run keeps two checkpoints under `<log_dir>/<job_name>/<mlflow run id>/checkpoints/`: the epoch with
 the best `val_AUCPR` (`best-epochNN-val_AUCPR0.xxxx.ckpt`) and the final epoch (`last.ckpt`, for
 resuming). AUCPR is used rather than AUC because tornadoes are only ~6% of samples. The best
-checkpoint's path and score are recorded in MLflow (`best_checkpoint` tag, `best_val_AUCPR`).
+checkpoint's path and score are recorded in MLflow (`best_checkpoint` tag, `best_val_AUCPR`), and
+both checkpoints are uploaded to the run's artifacts when training ends (`mlflow_log_checkpoints`).
 
 Picking the best epoch by a validation score makes that score optimistic, so it shouldn't be the
 number you report. For an unbiased estimate, validate on held-out training data and test on the
@@ -154,10 +166,11 @@ with an error that gives the command to build it.
 deepnado/
 ├── config/                       # training configs used for test runs; new configs go here
 ├── docs/                         # system design documents (start at docs/README.md)
-├── logs/                         # TensorBoard logs and checkpoints (log_dir "./logs"); gitignored
+├── logs/                         # local checkpoints (log_dir "./logs"); gitignored
 ├── src/deepnado/
 │   ├── deepnado.py               # CLI entry point (deepnado)
 │   ├── trainer.py                # LightningWrapper, config validation, train()
+│   ├── visuals.py                # charts and radar images logged to MLflow (MlflowVisuals)
 │   ├── common/constants.py       # radar variables, normalization ranges, log levels
 │   ├── config/                   # CLI parser, .dnrc reader, example_train_config.json
 │   ├── data/
