@@ -1,0 +1,201 @@
+# 3. Data pipeline
+
+The data pipeline turns "train on 2016–2020" into a stream of GPU-ready batches. It has four stages.
+
+```mermaid
+flowchart LR
+    Q["1. Select<br/>query_catalog()"] --> R["2. Read<br/>TornadoDataset or<br/>CachedTornadoDataset"]
+    R --> T["3. Transform<br/>to torch, last frame,<br/>coordinates, x/y, weights"]
+    T --> B["4. Batch<br/>torch DataLoader"]
+    B --> GPU(("GPU"))
+```
+
+## 1. Select: which samples belong to a run
+
+`data/utils.py:query_catalog` filters `catalog.csv`:
+
+1. Keep rows whose `type` is the requested split (`train` or `test`).
+2. Keep rows whose `start_time` year is in the requested years.
+3. Optionally keep only the `fit` or `holdout` subset (below).
+4. Shuffle with a fixed seed (`random_state=1234`) and return absolute file paths.
+
+The shuffle is done once, when the file list is built, not per epoch. The `DataLoader` does not
+shuffle on top of it, so every epoch sees samples in the same order.
+
+### Held-out validation episodes
+
+A model needs three disjoint data sets: one to learn from (**train**), one to pick the best epoch
+(**validation**), and one to report a final score that played no part in any decision (**test**).
+TorNet only provides train and test, so when `val_fraction` is set deepnado carves a validation set
+out of the train split.
+
+The split is by **storm episode**, not by sample. Samples from the same storm are minutes apart and
+look almost the same, so putting some in training and others in validation would let the model
+"recognise" validation samples it has effectively already seen. This is called **leakage**, and it
+inflates scores.
+
+```mermaid
+flowchart TB
+    S["Sample (train split)"] --> E["episode_id"]
+    E --> H["crc32(str(episode_id)) mod 10000"]
+    H --> C{"less than<br/>val_fraction × 10000?"}
+    C -- yes --> HO["holdout subset<br/>(validation)"]
+    C -- no --> FIT["fit subset<br/>(training)"]
+```
+
+A hash is used instead of a random draw so that an episode's side never changes: not between runs,
+and not when `train_years` changes. `tests/unit/test_holdout.py` covers this.
+
+```mermaid
+flowchart LR
+    subgraph TorNet
+        TR["train split"]
+        TE["test split"]
+    end
+    TR -->|"fit episodes"| TRAIN["Training"]
+    TR -->|"holdout episodes<br/>(val_fraction)"| VAL["Validation<br/>(choose best epoch)"]
+    TE -->|"test_years"| TEST["Final test<br/>(report this)"]
+    TE -. "val_years<br/>(only if val_fraction = 0)" .-> VAL
+```
+
+## 2. Read: one sample from disk
+
+### From the original files
+
+`data/dataset.py:TornadoDataset` is a PyTorch `Dataset`: an object with `__len__` and
+`__getitem__(i)`. `__getitem__` opens one `.nc` file with `netCDF4` and returns a dictionary:
+
+| Key | Shape (`tilt_last=False`) | Notes |
+| --- | --- | --- |
+| `DBZ`, `VEL`, `KDP`, `RHOHV`, `ZDR`, `WIDTH` | `[1, 2, 120, 240]` | `[time, tilt, azimuth, range]`. Missing cells (`_FillValue`) become NaN. |
+| `range_folded_mask` | `[1, 2, 120, 240]` | float 0/1 |
+| `label` | `[1]` | 1 = tornado. Forced to agree with `ef_number >= 0` (fixes TorNet v1.0). |
+| `category` | `[1]` | 0 = TOR, 1 = NUL, 2 = WRN |
+| `ef_number` | `[1]` | −1 for no tornado, else the EF rating 0–5 |
+| `event_id` | `[1]` | |
+| `az_lower`, `az_upper`, `rng_lower`, `rng_upper` | `[1]` | Where the patch sits relative to the radar |
+| `time`, `tornado_start_time`, `tornado_end_time` | `[1]` | Unix seconds (0 if not applicable) |
+
+Only the last of the four time frames is read (`n_frames=1`).
+
+Two implementation notes:
+
+- The reader uses `netCDF4` directly. An earlier version used `xarray`, which was ~2.6× slower per
+  sample. `tests/unit/test_dataset.py` checks that the two give identical output
+  (`tests/unit/xarray_reference.py` keeps the old reader for that purpose).
+- **Layout matters.** The file stores `[time, azimuth, range, tilt]` ("tilt last"). The model wants
+  tilt as the channel dimension: `[tilt, azimuth, range]`. `train()` passes `tilt_last=False`. If you
+  get this wrong nothing crashes, but the model treats azimuth as channels and cannot learn (AUC
+  stays at 0.5). `tests/unit/test_baseline.py` guards against it.
+
+### The sample cache
+
+Decompressing a TorNet file costs ~35–50 ms of CPU. A training step on six GPUs with batch size 32
+needs ~200 samples, and a 4-core CPU cannot decompress that many fast enough, so the GPUs sit idle.
+
+`deepnado-cache` decompresses everything once and writes plain arrays that are read by
+**memory mapping**: the OS maps the file into the process's address space and pages in only the
+bytes touched. A sample is then a ~0.75 MB contiguous read with no CPU-heavy decoding. This roughly
+doubled training throughput.
+
+```mermaid
+flowchart LR
+    subgraph build["Build (once per split/year)"]
+        CAT["catalog.csv<br/>split + year"] --> LIST["sorted file list"]
+        LIST --> POOL["multiprocessing Pool<br/>(-j workers)"]
+        POOL -->|"_read_file, last frame"| W["write row i of<br/>radar.npy / mask.npy"]
+        W --> META["meta.npz<br/>labels, metadata, filenames"]
+        META --> DONE["COMPLETE marker,<br/>rename .partial → final"]
+    end
+    subgraph read["Read (training)"]
+        REL["relative path<br/>train/2020/x.nc"] --> IDX["filename → row index"]
+        IDX --> MM["memmap radar[row], mask[row]"]
+        MM --> DICT["same dict as TornadoDataset"]
+    end
+    DONE -.-> REL
+```
+
+On-disk layout, one directory per split and year:
+
+```
+<cache_dir>/train/2020/
+├── radar.npy   [N, 6 vars, 2 tilts, 120, 240]  float16, NaN preserved
+├── mask.npy    [N, 2, 120, 240]                uint8
+├── meta.npz    labels, ef_number, category, coordinates, times, filenames, variable order
+└── COMPLETE    written last
+```
+
+Design points:
+
+- **float16 is lossless** for TorNet's values, and halves the size compared with float32. The cache
+  is about 0.75 MB per sample (~68 GB for train 2016–2020 plus test 2021–2022).
+- **Crash safety.** Each year is built in `<year>.partial/` and renamed only after `COMPLETE` is
+  written. A directory without `COMPLETE` counts as missing, and is skipped when reading and rebuilt
+  by the next build.
+- **Drop-in.** `CachedTornadoDataset` returns exactly the same dictionary as `TornadoDataset`, so
+  nothing downstream knows which one it is using. `tests/unit/test_cache.py` checks this.
+- **Lazy, per-worker file handles.** Memory maps are opened on first use inside each DataLoader
+  worker and are excluded from pickling (`__getstate__`), so worker processes don't inherit open
+  handles.
+- **No change tracking.** The cache does not know whether the reader code has changed. If
+  `_read_file` changes what it returns, delete the affected year directories and rebuild.
+
+Setting `cache_dir` in the training config switches the loader to the cache. If a needed year isn't
+cached, training stops with an error that prints the exact `deepnado-cache` command to run.
+
+## 3. Transform: from raw sample to model input
+
+`data/loader.py` composes a chain of transforms that run on every sample inside the worker
+processes:
+
+```mermaid
+flowchart LR
+    A["dict of numpy arrays"] --> B["numpy_to_torch"]
+    B --> C["remove_time_dim<br/>[1,2,120,240] → [2,120,240]"]
+    C --> D["add_coordinates<br/>+ coordinates [2,120,240]"]
+    D --> E["split_x_y<br/>(x = dict, y = label)"]
+    E --> F{"weights<br/>configured?"}
+    F -- train --> G["compute_sample_weight<br/>(x, y, w)"]
+    F -- val/test --> H["(x, y)"]
+```
+
+- **Coordinates.** For each cell, `add_coordinates` computes its range from the radar `r` (scaled by
+  1e-5, floored at the radar's minimum range) and `1/r`. The model needs these because the same
+  storm looks different near and far from the radar: beams spread with distance, so features get
+  coarser. A plain CNN cannot tell where in the patch it is looking, so position is supplied
+  explicitly. See [CoordConv](04-model.md#coordconv).
+- **Sample weights.** Training samples get a weight by type, which scales their share of the loss:
+
+  | Sample type | Config key | Example value |
+  | --- | --- | --- |
+  | Random null (`NUL`) | `wN` | 1.0 |
+  | Warning without tornado (`WRN`) | `wW` | 0.5 |
+  | EF0 tornado | `w0` | 1.0 |
+  | EF1 tornado | `w1` | 1.0 |
+  | EF2+ tornado | `w2` | 2.0 |
+
+  The example doubles the importance of strong tornadoes and halves the importance of warnings.
+  Validation and test loaders get no weights, so their losses are comparable across runs.
+
+Transforms that take arguments are written as small classes (`TransformAddCoordinates`, …) rather
+than closures, because worker processes receive them by pickling, and closures can't be pickled.
+
+## 4. Batch: the DataLoader
+
+PyTorch's `DataLoader` calls `__getitem__` from `workers` background processes, stacks samples into
+batches (adding a leading batch dimension), and hands them to the training loop:
+
+- `persistent_workers=True` keeps workers alive between epochs instead of re-spawning them.
+- `pin_memory=True` puts batches in page-locked RAM so the copy to the GPU is faster.
+- Under DDP, Lightning automatically gives each GPU a disjoint shard of the dataset.
+
+A training batch arrives on the GPU as `(x, y, w)`:
+
+```
+x["DBZ"] … x["WIDTH"]      [B, 2, 120, 240]
+x["range_folded_mask"]     [B, 2, 120, 240]
+x["coordinates"]           [B, 2, 120, 240]
+x["label"], metadata       [B]
+y                          [B]
+w                          [B]
+```

@@ -1,0 +1,179 @@
+# 5. Training and evaluation
+
+Training searches for weight values that make the model's predictions match the labels. Evaluation
+measures how well the result works on data it never trained on. Both live in `trainer.py`.
+
+## The training loop
+
+```mermaid
+flowchart TB
+    START(["Epoch start"]) --> NEXT{"Next batch?"}
+    NEXT -- yes --> FWD["Forward pass<br/>model(x) → likelihood map → logits [−z, z]"]
+    FWD --> LOSS["Loss<br/>mean(w × cross_entropy(logits, y))"]
+    LOSS --> BWD["Backward pass<br/>gradients of loss w.r.t. every weight"]
+    BWD --> SYNC["DDP: average gradients across GPUs"]
+    SYNC --> OPT["Adam step: update weights"]
+    OPT --> LR["LR scheduler step: decay learning rate"]
+    LR --> MET["Update running train metrics"]
+    MET --> NEXT
+    NEXT -- no --> VAL["Validation pass<br/>(no gradients, no dropout, no weights)"]
+    VAL --> LOG["Compute and log epoch metrics"]
+    LOG --> CK["Checkpoint if val_AUCPR improved; always save last.ckpt"]
+    CK --> MORE{"More epochs?"}
+    MORE -- yes --> START
+    MORE -- no --> END(["fit() returns"])
+```
+
+Lightning runs this loop. deepnado supplies `training_step`, `validation_step`, `test_step` and
+`configure_optimizers` in `LightningWrapper`. `num_sanity_val_steps=0` skips Lightning's usual
+pre-training validation check.
+
+## Loss
+
+The **loss function** gives one number for how wrong the model is on a batch. Its gradient drives
+every weight update, so the choice of loss is the choice of what "better" means.
+
+`cce` (categorical cross-entropy, the default and the only fully supported option) is
+`−log P(correct class)`. It is near 0 when the model is confident and right, and grows without bound
+when the model is confident and wrong. `label_smooth` optionally softens the targets (e.g. 0.95/0.05
+instead of 1/0), which discourages over-confidence.
+
+The loss is computed per sample, multiplied by that sample's weight (`wN`, `wW`, `w0`, `w1`, `w2`;
+see [Data pipeline](03-data-pipeline.md#3-transform-from-raw-sample-to-model-input)), and averaged:
+`mean(w × loss)`. This matches Keras `sample_weight`, which the original TorNet baseline used.
+Validation and test losses are unweighted.
+
+`hinge` and `mae` are accepted by the config validator but don't support sample weights (training
+stops with an error if weights are present, which they always are from `train()`). See
+[known issues](07-decisions-and-known-issues.md#known-issues).
+
+## Optimizer and learning-rate schedule
+
+**Adam** adapts the step size for each weight individually based on the history of its gradients.
+It is the standard default for CNNs.
+
+- `learning_rate` sets the base step size (e.g. 1e-4).
+- `weight_decay` (e.g. 0.001) pulls weights slightly toward zero each step, a mild guard against
+  overfitting.
+
+The learning rate decays smoothly with every optimizer step:
+
+```
+lr(step) = learning_rate × lr_decay_rate ^ (step / lr_decay_steps)
+```
+
+With `lr_decay_rate=0.958` and `lr_decay_steps=1386`, the LR drops 4.2% every 1,386 steps. This is
+Keras's `ExponentialDecay(staircase=False)`, which the TorNet baseline used. Big steps early make
+fast progress; small steps later let the weights settle. The current LR is logged each epoch.
+
+```mermaid
+xychart-beta
+    title "Learning rate vs. step (lr=1e-4, rate=0.958, decay_steps=1386)"
+    x-axis "step (thousands)" [0, 5, 10, 15, 20, 25, 30]
+    y-axis "LR (×1e-5)" 0 --> 10
+    line [10, 8.57, 7.34, 6.29, 5.38, 4.61, 3.95]
+```
+
+## Multi-GPU training
+
+With `devices: -1` Lightning uses every GPU via DDP (see
+[Architecture](02-architecture.md#deployment-view)). Things to know:
+
+- The **effective batch size** is `batch_size × number of GPUs`. With 6 GPUs and `batch_size: 32`,
+  each step learns from 192 samples.
+- Each GPU sees only its shard of the data, so step-level numbers are per-GPU. Epoch metrics are
+  synchronized across GPUs (`sync_dist=True` for losses; torchmetrics objects sync themselves).
+- Only rank 0 (the first process) writes the MLflow best-checkpoint tag.
+
+## Metrics
+
+All metrics are computed on `P(tornado)` over a **whole epoch**, not averaged per batch. That matters
+because AUC computed per batch and then averaged is not the AUC of the epoch. They are logged with a
+`train_`, `val_` or `test_` prefix.
+
+### Why accuracy is not enough
+
+Only ~6.8% of samples are tornadoes. A model that always answers "no tornado" is ~93% accurate and
+useless. The metrics below are designed for this kind of imbalance.
+
+### Threshold-based metrics (at P ≥ 0.5)
+
+|  | Predicted: tornado | Predicted: no tornado |
+| --- | --- | --- |
+| **Actual: tornado** | True positive (TP) | False negative (FN): missed tornado |
+| **Actual: no tornado** | False positive (FP): false alarm | True negative (TN) |
+
+| Metric | Formula | Question it answers |
+| --- | --- | --- |
+| `Accuracy` | (TP + TN) / all | How often is the answer right? Misleading under imbalance. |
+| `Precision` | TP / (TP + FP) | When it says "tornado", how often is it right? (1 − false-alarm ratio) |
+| `Recall` | TP / (TP + FN) | Of real tornadoes, what fraction did it catch? (probability of detection) |
+| `F1` | 2·P·R / (P + R) | Balance of precision and recall |
+
+### Ranking metrics (threshold-free)
+
+A forecaster can choose any threshold, trading misses against false alarms. These metrics measure
+quality across all thresholds at once:
+
+- **`AUC`** (area under the ROC curve): the probability that a randomly chosen tornado sample scores
+  higher than a randomly chosen non-tornado sample. 0.5 is chance; 1.0 is perfect. Because the many
+  easy negatives (random `NUL` storms) are simple to rank low, AUC can look high even when precision
+  is poor.
+- **`AUCPR`** (area under the precision–recall curve, a.k.a. average precision): averages precision
+  over all recall levels. It focuses on the rare positive class. Chance level equals the positive
+  rate (~0.07), not 0.5. **This is the headline metric and the one used to choose checkpoints.**
+
+### Diagnostics
+
+- `PosRate`: fraction of samples that are actually tornadic in this data.
+- `MeanProb`: mean predicted probability. If it is far from `PosRate`, the model is systematically
+  over- or under-predicting.
+
+## Checkpoints
+
+`best_checkpoint_callback()` keeps two files in `<log_dir>/<job_name>/version_N/checkpoints/`:
+
+- `best-epochNN-val_AUCPR0.xxxx.ckpt`: the epoch with the highest `val_AUCPR`.
+- `last.ckpt`: the final epoch, for resuming.
+
+After training, the best path and score are recorded in MLflow (`best_checkpoint` tag,
+`best_val_AUCPR` metric).
+
+## Honest scores: validation vs. test
+
+Picking the best of N epochs by validation score is itself a form of fitting: the winning epoch is
+partly lucky on that particular data. Its validation score is therefore **optimistically biased**.
+An honest estimate needs data that influenced nothing.
+
+```mermaid
+flowchart LR
+    subgraph legacy["val_fraction = 0 (legacy)"]
+        direction TB
+        L1["train split → training"]
+        L2["test split (val_years) → validation<br/>→ choose best epoch"]
+        L3["test_* on same years<br/>= also optimistic"]
+        L1 --> L2 --> L3
+    end
+    subgraph honest["val_fraction > 0 (recommended)"]
+        direction TB
+        H1["train split, fit episodes → training"]
+        H2["train split, holdout episodes → validation<br/>→ choose best epoch"]
+        H3["test split (test_years) → test_*<br/>= unbiased, report this"]
+        H1 --> H2 --> H3
+    end
+```
+
+When `test_years` is set, `train()` reloads the best checkpoint after fitting and runs
+`trainer.test()` on the test split, logging `test_*` metrics. With `val_fraction > 0`, those are the
+numbers to report.
+
+## Experiment tracking
+
+Every run logs to two places:
+
+| | TensorBoard | MLflow |
+| --- | --- | --- |
+| Where | `<log_dir>/<job_name>/version_N/` (local files) | `mlflow_tracking_uri` (server or `sqlite:///…`) |
+| Organized by | job name, auto-incrementing version | experiment (`mlflow_name`) and run (`job_name`) |
+| Contents | metric curves, LR | full config as parameters, metrics, best checkpoint tag and score |
+| Good for | watching one run live | comparing runs and hyperparameters |

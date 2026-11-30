@@ -115,5 +115,12 @@ version controlled; `logs/` is gitignored.
 - Keep the docs up to date. Any change to behaviour, config keys, commands, file layout or
   dependencies must update `README.md` (including its "Repository layout" tree) and this file in the
   same change. Docs that no longer match the code count as a bug.
+- `docs/` holds the system design documents (overview, architecture, data pipeline, model, training
+  and evaluation, operations, decisions and known issues; index in `docs/README.md`). Keep them up
+  to date in the same change too: update the affected pages, their Mermaid diagrams, the config
+  reference in `docs/06-operations.md`, and the known-issues table in
+  `docs/07-decisions-and-known-issues.md` (remove an entry when it is fixed, add one when you find a
+  gap). They are written for engineers who aren't ML specialists, so define ML terms and keep
+  diagrams in Mermaid.
 - Format with black (line length 100) and keep flake8 clean. pre-commit runs both.
 - License: AGPL-3.0.

@@ -1,0 +1,118 @@
+# 4. Model
+
+The model, `TornadoLikelihood` in `src/deepnado/models/baseline.py`, is a **convolutional neural
+network** adapted from the TorNet CNN baseline. It takes one radar sample and produces a small map
+of tornado scores. `LightningWrapper` in `trainer.py` reduces that map to one probability.
+
+## A CNN in brief
+
+A convolution layer slides a small filter (here 3×3 cells) over an image. At each position it
+computes a weighted sum of the cells under the filter, across all input channels, and writes one
+number to the output. A layer has many filters, each producing its own output channel ("feature
+map"). The filter weights are not designed by hand: training learns them.
+
+Stacking layers builds up complexity. Early layers respond to simple local patterns (a sharp change
+in velocity between adjacent cells); later layers combine those into larger structures (a rotation
+couplet next to a debris signature). Between stages, **pooling** halves the resolution, so each
+later cell "sees" a larger area of the original patch (its **receptive field**). After each
+convolution a **ReLU** (`max(0, x)`) is applied; without some non-linearity, a stack of layers would
+collapse into one linear operation.
+
+## Overall structure
+
+```mermaid
+flowchart TB
+    IN["Inputs<br/>6 variables × 2 tilts + 2 mask channels<br/>[B, 14, 120, 240]<br/>+ coordinates [B, 2, 120, 240]"]
+    N["Normalize each variable to ~[0, 1]<br/>NaN → −3 (background flag)"]
+    B1["VggBlock 1: 2× CoordConv 3×3, 64 filters<br/>maxpool ↓2, dropout 0.1<br/>→ [B, 64, 60, 120]"]
+    B2["VggBlock 2: 2× CoordConv, 128 filters<br/>→ [B, 128, 30, 60]"]
+    B3["VggBlock 3: 3× CoordConv, 256 filters<br/>→ [B, 256, 15, 30]"]
+    B4["VggBlock 4: 3× CoordConv, 512 filters<br/>→ [B, 512, 8, 15]"]
+    H["Head: 1×1 conv 512→512, ReLU, 1×1 conv 512→256, ReLU"]
+    O["conv_out: 1×1 conv 256→1<br/>likelihood map [B, 1, 8, 15]"]
+    MP["Global max pool → z  [B]"]
+    P["Logits [−z, z] → softmax → P(tornado)"]
+
+    IN --> N --> B1 --> B2 --> B3 --> B4 --> H --> O
+    O -->|"in LightningWrapper"| MP --> P
+```
+
+The network has about 8.1 million trainable parameters (at the default `start_filters=64`).
+
+## Input preparation
+
+**Normalization.** Variables have very different ranges (velocity spans ±60 m/s, correlation
+0.2–1.04). Each is rescaled with `(x − min) × 1/(max − min)` using the fixed ranges in
+`CHANNEL_MIN_MAX` (`common/constants.py`), so typical values fall in roughly [0, 1]. Networks train
+much better when inputs share a scale.
+
+**Missing data.** Cells with no echo are NaN in the data. NaN would poison every downstream sum, so
+they are replaced with −3, a value outside the normal range that the network can learn to read as
+"nothing here".
+
+**Stacking.** The six normalized variables (2 tilts each, so 12 channels) are concatenated with the
+range-folded mask (2 channels) into one 14-channel image. As far as the network is concerned, a
+"pixel" is one azimuth/range cell and its 14 channels are everything measured there.
+
+## CoordConv
+
+A standard convolution is **translation invariant**: the same filter is applied everywhere, so it
+cannot know where it is in the image. That is usually what you want in photos, where a cat is a cat
+anywhere in the frame. Radar data is different. The polar grid stretches with distance: at 10 km a
+0.5° azimuth bin is ~90 m wide, at 60 km it is ~520 m. A tornado signature looks bigger and sharper
+close to the radar.
+
+`CoordConv2D` (vendored unchanged from mit-ll/tornet in `models/coordconv.py`) fixes this by
+appending the coordinate channels (`r` and `1/r`) to the input of every convolution:
+
+```mermaid
+flowchart LR
+    X["feature map x<br/>[B, C, H, W]"] --> CAT(("concat"))
+    CC["coordinates c<br/>[B, 2, H, W]"] --> CAT
+    CAT --> CONV["Conv2d 3×3<br/>(C+2) → C_out"] --> RELU["ReLU"] --> XO["x'"]
+    CC --> CO["c (passed through)"]
+```
+
+Filters can then learn behaviour that depends on distance. The coordinates are max-pooled alongside
+the features at each block, so they keep matching the feature map's resolution.
+
+## VGG-style blocks
+
+The block structure follows **VGG**, a classic image-classification design: a few 3×3 convolutions,
+then a 2× downsample, with the filter count doubling at each stage (64 → 128 → 256 → 512). Each
+`VggBlock`:
+
+1. runs 2 or 3 `CoordConv2D` layers with "same" padding (output size = input size);
+2. max-pools features and coordinates by 2 with TensorFlow-style "same" padding
+   (`maxpool2d_same`), so odd sizes round up (15 → 8);
+3. applies **dropout** (p = 0.1) in training: randomly zeroes 10% of activations each step, so the
+   network can't rely on any one feature, which reduces overfitting.
+
+## From likelihood map to a decision
+
+The last layers are 1×1 convolutions, which mix channels independently at each location. The output
+is a coarse **8 × 15 map** where each cell scores "tornado here?" for a region of the original patch.
+
+`LightningWrapper` turns the map into one answer:
+
+1. **Global max pool**: take the highest score anywhere in the map, `z`. The reasoning is that a
+   sample is tornadic if a tornado is anywhere in it. This is the `head: "maxpool"` setting.
+2. **Two-class logits** `[−z, z]`, so a standard cross-entropy loss can be used. Softmax of
+   `[−z, z]` gives `P(tornado) = sigmoid(2z)`.
+3. **Threshold** at 0.5 for accuracy/precision/recall. AUC and AUCPR use the raw probability.
+
+Because the model outputs a spatial map before pooling, it also offers some localization: the
+argmax cell suggests where in the patch the model "saw" the tornado. Nothing uses this yet.
+
+## Input/output contract
+
+| | Shape | Layout |
+| --- | --- | --- |
+| Each radar variable | `[B, 2, 120, 240]` | `[batch, tilt, azimuth, range]`, channels first |
+| `range_folded_mask` | `[B, 2, 120, 240]` | same |
+| `coordinates` | `[B, 2, 120, 240]` | `r`, `1/r` |
+| Output of `TornadoLikelihood` | `[B, 1, 8, 15]` | unbounded scores (logits) |
+| Output of `LightningWrapper` step | `[B, 2]` | `[−z, z]` logits |
+
+Feeding tilt-last data (`[B, 120, 240, 2]`) does not raise an error but produces a model that cannot
+learn. See [Data pipeline](03-data-pipeline.md#2-read-one-sample-from-disk).
