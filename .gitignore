@@ -5,6 +5,9 @@ venv
 
 # Repo specific
 .dnrc
+logs/
+mlflow.db
+mlruns/
 
 # Python & Testing stuff
 .pytest_cache

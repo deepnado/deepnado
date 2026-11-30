@@ -31,8 +31,12 @@ cp src/deepnado/config/example_train_config.json my_config.json
 deepnado -v -c my_config.json
 ```
 
+> **GPUs:** `torch` is pinned to 2.7.1 because it is the newest build that still supports Pascal
+> GPUs (GTX 10-series, sm_61). Training uses DDP across every visible GPU when `devices` is `-1`.
+
 > **MLflow:** runs are sent to the server named by `mlflow_tracking_uri` in the training config.
-> The example config writes runs to a local `./mlruns` folder. To use a server, set it to something
+> The example config writes runs to a local SQLite file, `./mlflow.db` (recent MLflow versions
+> reject the old `file:./mlruns` store). To use a server, set it to something
 > like `http://my-mlflow-host:5000/`.
 
 ### Getting the data
@@ -82,17 +86,92 @@ See [`example_train_config.json`](src/deepnado/config/example_train_config.json)
 | --- | --- |
 | `model` | `baseline` (the only option so far) |
 | `epochs`, `batch_size`, `nworkers` | Training-loop settings |
-| `train_years`, `val_years` | Lists of years (2013–2022). The train data is read from the `train` split and the validation data from the `test` split. |
-| `learning_rate`, `weight_decay`, `lr_decay_steps`, `lr_decay_rate` | Adam settings plus a StepLR schedule |
+| `train_years`, `val_years` | Lists of years (2013–2022). The train data is read from the `train` split and the validation data from the `test` split. `val_years` isn't needed when `val_fraction` is set. |
+| `val_fraction` | Optional, default 0. When set (e.g. `0.1`), validation uses that fraction of storm episodes held out from the `train` split of `train_years` instead of the `test` split. |
+| `test_years` | Optional. After training, the best checkpoint is scored on the `test` split of these years and logged as `test_*` metrics. |
+| `learning_rate`, `weight_decay`, `lr_decay_steps`, `lr_decay_rate` | Adam settings plus a per-step exponential decay, `lr * lr_decay_rate ** (step / lr_decay_steps)` (the same as Keras `ExponentialDecay`) |
 | `loss` | `cce`, `hinge`, or `mae` |
 | `label_smooth` | Label smoothing for `cce` |
 | `head` | `maxpool` |
-| `wN`, `w0`, `w1`, `w2`, `wW` | Sample weights for null, EF0, EF1, EF2+ and warning samples |
+| `wN`, `w0`, `w1`, `w2`, `wW` | Sample weights for null, EF0, EF1, EF2+ and warning samples. They scale the training loss (`mean(w * loss)`, `cce` only); validation is unweighted. |
+| `cache_dir` | Optional. Read samples from a cache built by `deepnado-cache` instead of the `.nc` files (see below). |
 | `mlflow_name`, `job_name`, `log_dir` | Experiment tracking: MLflow experiment, run name, TensorBoard directory |
 | `mlflow_tracking_uri` | Optional. Where MLflow sends runs, e.g. `http://host:5000/` or `file:./mlruns`. If you leave it out, MLflow uses `$MLFLOW_TRACKING_URI`, or `./mlruns` when that isn't set. |
 | `devices` | `-1` uses every available device; a list such as `[0, 1]` picks specific GPUs |
 
-Logs go to both TensorBoard (`tensorboard --logdir <log_dir>`) and MLflow.
+Logs go to both TensorBoard (`tensorboard --logdir <log_dir>`) and MLflow. Each epoch logs loss,
+AUC, AUCPR, accuracy, precision, recall, F1, positive rate and mean predicted probability for
+`train_` and `val_`, plus the learning rate.
+
+### Checkpoints and honest test scores
+
+Each run keeps two checkpoints under `<log_dir>/<job_name>/version_N/checkpoints/`: the epoch with
+the best `val_AUCPR` (`best-epochNN-val_AUCPR0.xxxx.ckpt`) and the final epoch (`last.ckpt`, for
+resuming). AUCPR is used rather than AUC because tornadoes are only ~6% of samples. The best
+checkpoint's path and score are recorded in MLflow (`best_checkpoint` tag, `best_val_AUCPR`).
+
+Picking the best epoch by a validation score makes that score optimistic, so it shouldn't be the
+number you report. For an unbiased estimate, validate on held-out training data and test on the
+`test` split:
+
+```json
+"train_years": [2013, 2014, 2015, 2016, 2017, 2018, 2019, 2020],
+"val_fraction": 0.1,
+"test_years": [2021, 2022]
+```
+
+The holdout is made of whole storm episodes (`episode_id`), not individual samples, because samples
+from one episode are minutes apart and nearly identical. Each episode's side is fixed by a hash of
+its id, so it doesn't change between runs or when you change `train_years`. The `test_*` metrics
+from the final pass are the ones to report. Without `val_fraction`, validation uses the `test` split
+as before, and `test_*` on the same years is just as optimistic as `val_*`.
+
+### Faster data loading: the sample cache
+
+TorNet `.nc` files are zlib-compressed, and decompressing them takes ~35–50 ms of CPU per sample.
+On a 4-core CPU feeding several GPUs, that leaves the GPUs waiting. `deepnado-cache` converts the
+samples once into uncompressed, memory-mapped float16 arrays (lossless for TorNet values), which
+roughly doubled training throughput on a 6-GPU machine.
+
+```bash
+# Cache the years you train and validate on (train split for train_years, test split for val_years)
+deepnado-cache -d /path/to/tornet_data -o /path/to/tornet_cache --split train --years 2016 2017 2018 2019 2020
+deepnado-cache -d /path/to/tornet_data -o /path/to/tornet_cache --split test --years 2021 2022
+```
+
+Then add `"cache_dir": "/path/to/tornet_cache"` to the training config. The cache takes about
+0.75 MB per sample (68 GB for train 2016–2020 plus test 2021–2022), and years that are already
+complete are skipped. Use `-j` to set the number
+of worker processes (the default is the CPU count). If a requested year isn't cached, training stops
+with an error that gives the command to build it.
+
+## Repository layout
+
+```
+deepnado/
+├── config/                       # training configs used for test runs; new configs go here
+├── logs/                         # TensorBoard logs and checkpoints (log_dir "./logs"); gitignored
+├── src/deepnado/
+│   ├── deepnado.py               # CLI entry point (deepnado)
+│   ├── trainer.py                # LightningWrapper, config validation, train()
+│   ├── common/constants.py       # radar variables, normalization ranges, log levels
+│   ├── config/                   # CLI parser, .dnrc reader, example_train_config.json
+│   ├── data/
+│   │   ├── dataset.py            # TornadoDataset: reads one TorNet .nc file (netCDF4)
+│   │   ├── cache.py              # deepnado-cache: build/read the uncompressed sample cache
+│   │   ├── loader.py             # TornadoDataLoader: transform pipeline + torch DataLoader
+│   │   ├── preprocess.py         # coordinates, sample weights and other preprocessing helpers
+│   │   └── utils.py              # catalog queries and the held-out episode split
+│   ├── models/
+│   │   ├── baseline.py           # TornadoLikelihood (VGG-style CoordConv CNN)
+│   │   └── coordconv.py          # vendored from mit-ll/tornet
+│   └── plotting/                 # polar radar plots and colormaps
+├── tests/unit/                   # pytest suite; sample data in tests/unit/resources
+├── scripts/                      # developer scratch scripts (not packaged)
+├── pyproject.toml, setup.py, requirements.txt, VERSION.txt
+├── CLAUDE.md                     # guidance for Claude Code
+└── README.md
+```
 
 ## Development
 

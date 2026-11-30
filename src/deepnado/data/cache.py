@@ -1,0 +1,238 @@
+"""
+Uncompressed, memory-mapped cache of TorNet samples.
+
+TorNet .nc files are zlib-compressed, and decompressing them costs ~35-50 ms of CPU per sample.
+On a 4-core CPU feeding 6 GPUs that caps training at ~190 samples/s. This module converts the
+last frame of each sample (all that training uses, n_frames=1) into plain arrays once, so
+loading a sample becomes a ~0.75 MB memory-mapped read.
+
+Layout, one directory per split/year (e.g. <cache_dir>/train/2020/):
+    radar.npy   [N, n_vars, tilt, az, rng]  float16 (NaN preserved), vars in ALL_VARIABLES order
+    mask.npy    [N, tilt, az, rng]          uint8 range-folded mask
+    meta.npz    per-sample metadata (label, ef_number, ...) plus the relative filenames
+    COMPLETE    marker written last; a directory without it is ignored
+
+Build with:  deepnado-cache -d /path/to/tornet_data -o /path/to/cache --split train --years 2020
+Then set "cache_dir" in the training JSON.
+"""
+
+import argparse
+import logging
+import os
+import shutil
+from multiprocessing import Pool
+from typing import Callable, Dict, List
+
+import numpy as np
+import pandas as pd
+from torch.utils.data import Dataset
+
+from deepnado.common import constants
+from deepnado.data.dataset import TornadoDataset
+
+logger = logging.getLogger(__name__)
+
+RADAR_DTYPE = np.float16
+META_KEYS = [
+    "label",
+    "category",
+    "event_id",
+    "ef_number",
+    "az_lower",
+    "az_upper",
+    "rng_lower",
+    "rng_upper",
+    "time",
+    "tornado_start_time",
+    "tornado_end_time",
+]
+VARIABLES = list(constants.ALL_VARIABLES)
+
+
+def _year_dir(cache_dir: str, split: str, year: int) -> str:
+    return os.path.join(cache_dir, split, str(year))
+
+
+# --- building ---------------------------------------------------------------------------------
+
+_worker_state = {}
+
+
+def _init_worker(tmp_dir: str, data_root: str):
+    _worker_state["radar"] = np.load(os.path.join(tmp_dir, "radar.npy"), mmap_mode="r+")
+    _worker_state["mask"] = np.load(os.path.join(tmp_dir, "mask.npy"), mmap_mode="r+")
+    _worker_state["data_root"] = data_root
+    _worker_state["reader"] = TornadoDataset([])
+
+
+def _convert_one(args):
+    i, rel = args
+    d = _worker_state["reader"]._read_file(
+        os.path.join(_worker_state["data_root"], rel), n_frames=1, tilt_last=False
+    )
+    radar = _worker_state["radar"]
+    for vi, v in enumerate(VARIABLES):
+        radar[i, vi] = d[v][0].astype(RADAR_DTYPE)
+    _worker_state["mask"][i] = d["range_folded_mask"][0].astype(np.uint8)
+    return i, {k: d[k] for k in META_KEYS}
+
+
+def build_year(data_root: str, cache_dir: str, split: str, year: int, workers: int = 8) -> str:
+    """Convert every <split> sample from <year> in the catalog. Skips if already complete."""
+    out_dir = _year_dir(cache_dir, split, year)
+    if os.path.exists(os.path.join(out_dir, "COMPLETE")):
+        logger.info(f"{out_dir} already complete, skipping")
+        return out_dir
+
+    catalog = pd.read_csv(os.path.join(data_root, "catalog.csv"), parse_dates=["start_time"])
+    catalog = catalog[(catalog["type"] == split) & (catalog.start_time.dt.year == year)]
+    files = sorted(catalog.filename)
+    if not files:
+        raise ValueError(f"No {split} samples for {year} in {data_root}/catalog.csv")
+
+    probe = TornadoDataset([])._read_file(
+        os.path.join(data_root, files[0]), n_frames=1, tilt_last=False
+    )
+    img_shape = probe[VARIABLES[0]].shape[1:]  # (tilt, az, rng)
+
+    tmp_dir = out_dir + ".partial"
+    shutil.rmtree(tmp_dir, ignore_errors=True)
+    os.makedirs(tmp_dir)
+    np.lib.format.open_memmap(
+        os.path.join(tmp_dir, "radar.npy"),
+        mode="w+",
+        dtype=RADAR_DTYPE,
+        shape=(len(files), len(VARIABLES)) + img_shape,
+    ).flush()
+    np.lib.format.open_memmap(
+        os.path.join(tmp_dir, "mask.npy"),
+        mode="w+",
+        dtype=np.uint8,
+        shape=(len(files),) + img_shape,
+    ).flush()
+
+    meta = {k: [None] * len(files) for k in META_KEYS}
+    with Pool(workers, initializer=_init_worker, initargs=(tmp_dir, data_root)) as pool:
+        for n, (i, m) in enumerate(
+            pool.imap_unordered(_convert_one, enumerate(files), chunksize=16), start=1
+        ):
+            for k in META_KEYS:
+                meta[k][i] = m[k]
+            if n % 2000 == 0 or n == len(files):
+                logger.info(f"{split}/{year}: {n}/{len(files)}")
+
+    np.savez(
+        os.path.join(tmp_dir, "meta.npz"),
+        filenames=np.array(files),
+        variables=np.array(VARIABLES),
+        **{k: np.stack(v) for k, v in meta.items()},
+    )
+    with open(os.path.join(tmp_dir, "COMPLETE"), "w") as f:
+        f.write(f"{len(files)}\n")
+    shutil.rmtree(out_dir, ignore_errors=True)
+    os.rename(tmp_dir, out_dir)
+    return out_dir
+
+
+# --- reading ----------------------------------------------------------------------------------
+
+
+class CachedTornadoDataset(Dataset):
+    """
+    Drop-in replacement for TornadoDataset (n_frames=1) that reads from a cache built by
+    build_year. Returns the same dict (same keys, dtypes and shapes, float32 radar values) so
+    the loader transforms and the model are unchanged.
+    """
+
+    def __init__(
+        self,
+        file_list: List[str],
+        cache_dir: str,
+        data_root: str,
+        variables: List[str] = constants.ALL_VARIABLES,
+        tilt_last: bool = True,
+        transform: Callable = None,
+    ):
+        self.cache_dir = cache_dir
+        self.variables = list(variables)
+        self.tilt_last = tilt_last
+        self.transform = transform
+        self._meta = {}  # year dir -> metadata dict
+        self._arrays = {}  # year dir -> (radar, mask) memmaps, opened lazily in each worker
+        index = {}  # year dir -> {relative filename: row}
+
+        self.items = []
+        for path in file_list:
+            rel = os.path.relpath(path, data_root)
+            split, year = rel.split(os.sep)[:2]
+            ydir = _year_dir(cache_dir, split, int(year))
+            if ydir not in index:
+                if not os.path.exists(os.path.join(ydir, "COMPLETE")):
+                    raise FileNotFoundError(
+                        f"No complete cache for {split}/{year} in {cache_dir}. Build it with: "
+                        f"deepnado-cache -d {data_root} -o {cache_dir} --split {split} --years {year}"
+                    )
+                with np.load(os.path.join(ydir, "meta.npz")) as z:
+                    meta = {k: z[k] for k in z.files}
+                cached_vars = list(meta["variables"])
+                self._var_idx = [cached_vars.index(v) for v in self.variables]
+                self._meta[ydir] = meta
+                index[ydir] = {f: i for i, f in enumerate(meta["filenames"])}
+            if rel not in index[ydir]:
+                raise KeyError(f"{rel} is not in the cache at {ydir}; rebuild it.")
+            self.items.append((ydir, index[ydir][rel]))
+
+    def __len__(self):
+        return len(self.items)
+
+    def _open(self, ydir):
+        if ydir not in self._arrays:
+            self._arrays[ydir] = (
+                np.load(os.path.join(ydir, "radar.npy"), mmap_mode="r"),
+                np.load(os.path.join(ydir, "mask.npy"), mmap_mode="r"),
+            )
+        return self._arrays[ydir]
+
+    def __getstate__(self):  # don't pickle open memmaps into DataLoader workers
+        state = self.__dict__.copy()
+        state["_arrays"] = {}
+        return state
+
+    def __getitem__(self, index: int) -> Dict[str, np.ndarray]:
+        ydir, i = self.items[index]
+        radar, mask = self._open(ydir)
+        sample = np.asarray(radar[i]).astype(np.float32)  # [n_vars, tilt, az, rng]
+        data = {v: sample[vi][None] for v, vi in zip(self.variables, self._var_idx)}
+        data["range_folded_mask"] = np.asarray(mask[i]).astype(np.float32)[None]
+        meta = self._meta[ydir]
+        for k in META_KEYS:
+            data[k] = meta[k][i].copy()
+        if self.tilt_last:  # [time, tilt, az, rng] -> [time, az, rng, tilt]
+            for v in self.variables + ["range_folded_mask"]:
+                data[v] = np.transpose(data[v], (0, 2, 3, 1))
+        if self.transform:
+            data = self.transform(data)
+        return data
+
+
+# --- CLI --------------------------------------------------------------------------------------
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Build an uncompressed TorNet sample cache.")
+    parser.add_argument(
+        "-d", "--dataroot", required=True, help="TorNet data root (has catalog.csv)"
+    )
+    parser.add_argument("-o", "--cache-dir", required=True, help="Output cache directory")
+    parser.add_argument("--split", choices=["train", "test"], nargs="+", default=["train", "test"])
+    parser.add_argument("--years", type=int, nargs="+", default=list(range(2013, 2023)))
+    parser.add_argument("-j", "--workers", type=int, default=os.cpu_count())
+    args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+    for split in args.split:
+        for year in args.years:
+            build_year(args.dataroot, args.cache_dir, split, year, workers=args.workers)
+
+
+if __name__ == "__main__":
+    main()

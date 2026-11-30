@@ -2,6 +2,7 @@ import json
 import os
 
 import pytorch_lightning as pl
+import pytest
 import torch
 
 from deepnado.data.loader import TornadoDataLoader
@@ -124,3 +125,16 @@ def test_training_step_receives_config_weights():
 
     assert seen and all(w is not None for w in seen)
     assert torch.all(torch.cat(seen) == 3.0)
+
+
+def test_lr_decays_exponentially_per_step():
+    config = _load_config()
+    config.update({"learning_rate": 1e-3, "lr_decay_rate": 0.5, "lr_decay_steps": 10})
+    module = LightningWrapper(config)
+    [optimizer], [sched] = module.configure_optimizers()
+    assert sched["interval"] == "step"
+    for _ in range(20):
+        optimizer.step()
+        sched["scheduler"].step()
+    # 20 steps with decay_steps=10 and rate=0.5 -> 1e-3 * 0.5**2
+    assert optimizer.param_groups[0]["lr"] == pytest.approx(2.5e-4)

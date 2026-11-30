@@ -7,6 +7,7 @@ from typing import Dict
 
 from deepnado.common import constants
 from deepnado.data import preprocess
+from deepnado.data.cache import CachedTornadoDataset
 from deepnado.data.dataset import TornadoDataset
 from deepnado.data.utils import query_catalog
 
@@ -84,6 +85,9 @@ class TornadoDataLoader:
         select_keys: list = None,
         tilt_last: bool = True,
         workers: int = 8,
+        cache_dir: str = None,
+        holdout_fraction: float = 0.0,
+        subset: str = "all",
     ):
         """
         Initializes torch.utils.data.DataLoader for training CNN Tornet baseline.
@@ -96,6 +100,9 @@ class TornadoDataLoader:
         include_az - if True, coordinates also contains az field
         random_state - random seed for shuffling files
         workers - number of workers to use for loading batches
+        cache_dir - optional cache built by deepnado-cache; read instead of the .nc files
+        holdout_fraction, subset - split off a held-out set of whole storm episodes:
+                    subset="fit" excludes them, "holdout" returns only them, "all" ignores the split
         select_keys - Only generate a subset of keys from each tornet sample
         tilt_last - If True (default), order of dimensions is left as [batch,azimuth,range,tilt]
                     If False, order is permuted to [batch,tilt,azimuth,range]
@@ -114,7 +121,18 @@ class TornadoDataLoader:
         - If weights is provided, returns inputs,label,sample_weights
         """
 
-        file_list = query_catalog(data_root, data_type, years, random_state)
+        file_list = query_catalog(
+            data_root,
+            data_type,
+            years,
+            random_state,
+            holdout_fraction=holdout_fraction,
+            subset=subset,
+        )
+        if not file_list:
+            raise ValueError(
+                f"No {data_type} samples for years={years} subset={subset} in {data_root}"
+            )
 
         transform_list = [
             numpy_to_torch,
@@ -132,14 +150,31 @@ class TornadoDataLoader:
         # Dataset, with preprocessing
         transform = transforms.Compose(transform_list)
 
-        dataset = TornadoDataset(
-            file_list,
-            variables=constants.ALL_VARIABLES,
-            n_frames=1,
-            tilt_last=tilt_last,
-            transform=transform,
-        )
+        if cache_dir:
+            # Uncompressed memory-mapped cache (see deepnado.data.cache); same samples, no zlib.
+            dataset = CachedTornadoDataset(
+                file_list,
+                cache_dir,
+                data_root,
+                variables=constants.ALL_VARIABLES,
+                tilt_last=tilt_last,
+                transform=transform,
+            )
+        else:
+            dataset = TornadoDataset(
+                file_list,
+                variables=constants.ALL_VARIABLES,
+                n_frames=1,
+                tilt_last=tilt_last,
+                transform=transform,
+            )
 
-        loader = DataLoader(dataset, batch_size=batch_size, num_workers=workers)
+        loader = DataLoader(
+            dataset,
+            batch_size=batch_size,
+            num_workers=workers,
+            persistent_workers=workers > 0,  # don't re-spawn workers every epoch
+            pin_memory=True,
+        )
 
         return loader
