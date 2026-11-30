@@ -102,6 +102,11 @@ uploaded to MLflow). `config/` is version controlled; `logs/` is gitignored.
   3.x client against the old 2.18 server failed `list_artifacts` with a 404 on
   `logged-models/search`). Upgrading the server needs `mlflow db upgrade <backend uri>` against its
   MySQL database (back it up first).
+- MLflow 3 servers only trust browser requests from `localhost` by default. Without
+  `MLFLOW_SERVER_ALLOWED_HOSTS` / `MLFLOW_SERVER_CORS_ALLOWED_ORIGINS` (or `--allowed-hosts` /
+  `--cors-allowed-origins`) listing every address the UI is opened at, the UI loads but spins:
+  its POSTs get `403 Cross-origin request blocked`. Scripts and training are unaffected (no
+  `Origin` header), so check with `curl -X POST -H "Origin: http://mnemosyne.local:5555" ...`.
 - `train()` reads training data from the `train` split and, unless `val_fraction` is set,
   validation data from the `test` split. Checkpoint selection uses `val_AUCPR`, so `val_*` is
   optimistic; report `test_*` from a `val_fraction` run.

@@ -129,6 +129,7 @@ copies of both checkpoints. `logs/`, `mlflow.db` and `mlruns/` are gitignored.
 | MLflow rejects `file:` store | MLflow 3.x | Use `sqlite:///…` or a server URI |
 | Upload fails with `NoCredentialsError` or `Could not connect to the endpoint URL` | No MinIO key on this machine, or no endpoint | Fill in `~/.aws/credentials`; set `mlflow_s3_endpoint_url` |
 | `ModuleNotFoundError: boto3` during upload | Old environment | `pip install -e .` |
+| MLflow UI loads but spins forever; browser requests get `403 Cross-origin request blocked` | MLflow 3 server only trusts `localhost` by default | On the server set `MLFLOW_SERVER_ALLOWED_HOSTS` and `MLFLOW_SERVER_CORS_ALLOWED_ORIGINS` to every address the UI is opened at (e.g. `mnemosyne.local:5555` / `http://mnemosyne.local:5555`), then restart it |
 | MLflow API calls fail with 404 on an endpoint | Client `mlflow` newer than the server | Keep them on the same version (`requirements.txt` pins it); upgrade both together |
 | CUDA "no kernel image" on GTX 10xx | torch upgraded past 2.7.1 | Reinstall `torch==2.7.1` |
 
