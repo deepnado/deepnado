@@ -1,5 +1,5 @@
 import numpy as np
-import xarray as xr
+import netCDF4
 
 from datetime import datetime
 from torch.utils.data import Dataset
@@ -67,32 +67,48 @@ class TornadoDataset(Dataset):
         """
 
         data = {}
-        with xr.open_dataset(f) as ds:
+        # Read with netCDF4 directly: xarray's open/decode overhead was ~2/3 of per-sample load
+        # time and made training CPU-bound. Output matches the previous xarray reader exactly
+        # (_FillValue -> NaN, time decoded to int64 epoch seconds); see tests/unit/test_dataset.py.
+        with netCDF4.Dataset(f) as ds:
+            ds.set_auto_maskandscale(False)
 
             # Load each radar variable
             for v in variables:
-                data[v] = ds[v].values[-n_frames:, :, :, :]
+                var = ds[v]
+                arr = var[-n_frames:, :, :, :]
+                if "_FillValue" in var.ncattrs():
+                    arr = np.where(arr == var.getncattr("_FillValue"), np.float32(np.nan), arr)
+                data[v] = arr
 
             # Various numeric metadata
-            data["range_folded_mask"] = (
-                ds["range_folded_mask"].values[-n_frames:, :, :, :].astype(np.float32)
+            data["range_folded_mask"] = ds["range_folded_mask"][-n_frames:, :, :, :].astype(
+                np.float32
             )  # only two channels for vel,width
-            data["label"] = ds["frame_labels"].values[-n_frames:]  # 1 if tornado, 0 otherwise
+            data["label"] = ds["frame_labels"][-n_frames:]  # 1 if tornado, 0 otherwise
+            attrs = {k: ds.getncattr(k) for k in ds.ncattrs()}
             data["category"] = np.array(
-                [{"TOR": 0, "NUL": 1, "WRN": 2}[ds.attrs["category"]]], dtype=np.int64
+                [{"TOR": 0, "NUL": 1, "WRN": 2}[attrs["category"]]], dtype=np.int64
             )  # tornadic, null (random), or warning
-            data["event_id"] = np.array([int(ds.attrs["event_id"])], dtype=np.int64)
-            data["ef_number"] = np.array([int(ds.attrs["ef_number"])], dtype=np.int64)
-            data["az_lower"] = np.array(ds["azimuth_limits"].values[0:1])
-            data["az_upper"] = np.array(ds["azimuth_limits"].values[1:])
-            data["rng_lower"] = np.array(ds["range_limits"].values[0:1])
-            data["rng_upper"] = np.array(ds["range_limits"].values[1:])
-            data["time"] = (ds.time.values[-n_frames:].astype(np.int64) / 1e9).astype(np.int64)
+            data["event_id"] = np.array([int(attrs["event_id"])], dtype=np.int64)
+            data["ef_number"] = np.array([int(attrs["ef_number"])], dtype=np.int64)
+            az_limits = ds["azimuth_limits"][:]
+            rng_limits = ds["range_limits"][:]
+            data["az_lower"] = np.array(az_limits[0:1])
+            data["az_upper"] = np.array(az_limits[1:])
+            data["rng_lower"] = np.array(rng_limits[0:1])
+            data["rng_upper"] = np.array(rng_limits[1:])
+            # time is "seconds since 1970-01-01"; decode as datetime64[ns] -> int64 seconds,
+            # exactly as xarray did
+            t = ds["time"]
+            assert t.getncattr("units").startswith("seconds since 1970-01-01"), t.units
+            t_ns = np.round(t[-n_frames:].astype(np.float64) * 1e9).astype(np.int64)
+            data["time"] = (t_ns / 1e9).astype(np.int64)
 
             # Store start/end times for tornado (Added in v1.1)
-            if ds.attrs["ef_number"] >= 0 and ("tornado_start_time" in ds.attrs):
-                start_time = datetime.strptime(ds.attrs["tornado_start_time"], "%Y-%m-%d %H:%M:%S")
-                end_time = datetime.strptime(ds.attrs["tornado_end_time"], "%Y-%m-%d %H:%M:%S")
+            if attrs["ef_number"] >= 0 and ("tornado_start_time" in attrs):
+                start_time = datetime.strptime(attrs["tornado_start_time"], "%Y-%m-%d %H:%M:%S")
+                end_time = datetime.strptime(attrs["tornado_end_time"], "%Y-%m-%d %H:%M:%S")
                 epoch = datetime(1970, 1, 1)
                 to_timestamp = lambda d: int((d - epoch).total_seconds())  # noqa: E731
                 start_time = to_timestamp(start_time)
