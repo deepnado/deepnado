@@ -196,7 +196,8 @@ pass their gradients are averaged so all copies stay identical. Each GPU process
 of `nworkers` CPU processes that read and prepare samples.
 
 The development machine has mixed GTX 1080/1070 (Pascal, compute capability 6.1) GPUs. That is why
-`torch` is pinned to 2.7.1: later builds drop Pascal support.
+`torch` is pinned to 2.7.1: later builds drop Pascal support. Its full specification and the GPU power caps it needs are in
+[Hardware: test rig](hardware/test-rig.md).
 
 The CPU, not the GPUs, is usually the bottleneck, because the `.nc` files are zlib-compressed. The
 [sample cache](03-data-pipeline.md#the-sample-cache) exists to fix this.

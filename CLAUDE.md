@@ -136,10 +136,12 @@ uploaded to MLflow). `config/` is version controlled; `logs/` is gitignored.
   the year directory) if `_read_file` changes what it returns. A year directory without its
   `COMPLETE` marker counts as missing.
 - Start long runs with `scripts/run_detached.sh <name> deepnado -v -c <config>` (log in
-  `logs/runs/`, survives the session ending) and `scripts/gpu_telemetry.sh` (GPU temp/power in
+  `logs/runs/`, survives the session ending) and `scripts/gpu_telemetry.sh` (GPU and system health in
   `logs/telemetry/`). A Claude Code background shell dies with the session, and `/tmp` is cleared
   on reboot. On 2026-11-30 the machine hard-locked under full 6-GPU load (~1 kW) in epoch 14 of
-  the full run, with nothing in the system log; suspect the power supply or heat.
+  the full run, with nothing in the system log: GPU power spikes on the 1300 W supply. Cap the GPUs
+  before multi-GPU runs (`sudo nvidia-smi -i 0,1,2,3 -pl 150 && sudo nvidia-smi -i 4,5 -pl 130`;
+  resets on reboot). See `docs/hardware/test-rig.md`.
 - `torch` is pinned to 2.7.1: newer builds drop sm_61, and the dev machine trains on mixed GTX
   1080/1070 (Pascal) GPUs with DDP. Don't bump it without checking Pascal support.
 - `.dnrc` and `output.txt` are local files. `.dnrc` is gitignored, so never commit either one.
@@ -150,7 +152,9 @@ uploaded to MLflow). `config/` is version controlled; `logs/` is gitignored.
   dependencies must update `README.md` (including its "Repository layout" tree) and this file in the
   same change. Docs that no longer match the code count as a bug.
 - `docs/` holds the system design documents (overview, architecture, data pipeline, model, training
-  and evaluation, operations, decisions and known issues; index in `docs/README.md`). Keep them up
+  and evaluation, operations, decisions and known issues; index in `docs/README.md`), and
+  `docs/hardware/` describes the training machines (`test-rig.md`: inventory, GPU power caps,
+  thermals, memory). Keep them up
   to date in the same change too: update the affected pages, their Mermaid diagrams, the config
   reference in `docs/06-operations.md`, and the known-issues table in
   `docs/07-decisions-and-known-issues.md` (remove an entry when it is fixed, add one when you find a

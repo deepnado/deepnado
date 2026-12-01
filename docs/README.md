@@ -19,6 +19,7 @@ inline.
 | 5 | [Training and evaluation](05-training-and-evaluation.md) | Loss, optimizer, learning-rate schedule, multi-GPU training, metrics, checkpoints, honest test scores |
 | 6 | [Operations](06-operations.md) | Configuration reference, running jobs, outputs, troubleshooting |
 | 7 | [Design decisions and known issues](07-decisions-and-known-issues.md) | Why things are the way they are, and what is currently wrong or unfinished |
+| — | [Hardware](hardware/README.md) | The machines training runs on: the [test rig](hardware/test-rig.md)'s inventory, GPU power caps, thermals and memory limits |
 
 ## The system in one picture
 
