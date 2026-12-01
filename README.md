@@ -90,11 +90,16 @@ See [`example_train_config.json`](src/deepnado/config/example_train_config.json)
 | Key | Meaning |
 | --- | --- |
 | `model` | `baseline` (the only option so far) |
-| `epochs`, `batch_size`, `nworkers` | Training-loop settings |
+| `epochs`, `batch_size`, `nworkers` | Training-loop settings. Training samples are reshuffled every epoch. |
 | `train_years`, `val_years` | Lists of years (2013–2022). The train data is read from the `train` split and the validation data from the `test` split. `val_years` isn't needed when `val_fraction` is set. |
 | `val_fraction` | Optional, default 0. When set (e.g. `0.1`), validation uses that fraction of storm episodes held out from the `train` split of `train_years` instead of the `test` split. |
 | `test_years` | Optional. After training, the best checkpoint is scored on the `test` split of these years and logged as `test_*` metrics. |
-| `learning_rate`, `weight_decay`, `lr_decay_steps`, `lr_decay_rate` | Adam settings plus a per-step exponential decay, `lr * lr_decay_rate ** (step / lr_decay_steps)` (the same as Keras `ExponentialDecay`) |
+| `learning_rate`, `weight_decay` | AdamW settings (decoupled weight decay) |
+| `lr_schedule` | Optional, default `exponential`: a per-step decay, `lr * lr_decay_rate ** (step / lr_decay_steps)` (the same as Keras `ExponentialDecay`), which needs `lr_decay_steps` and `lr_decay_rate`. `cosine` ramps the LR up linearly over `warmup_epochs` (optional, default 0), then lowers it along a half cosine to 0 at the last step. |
+| `dropout` | Optional, default 0.1. Dropout rate after each block of the model. |
+| `augment_az_shift` | Optional, default 0 (off). Training augmentation: shift each training sample by a random number of azimuth bins in [−N, N], as if rotating it about the radar. Validation and test are never shifted. |
+| `start_filters` | Optional, default 64. Filters in the first block of the model; each later block doubles it. |
+| `seed` | Optional. Seeds Python, NumPy, torch, the data loader workers and the per-epoch shuffle, so a run can be repeated. cuDNN is still nondeterministic, so repeats are close, not identical. |
 | `loss` | `cce`, `hinge`, or `mae` |
 | `label_smooth` | Label smoothing for `cce` |
 | `head` | `maxpool` |
@@ -165,7 +170,7 @@ with an error that gives the command to build it.
 ```
 deepnado/
 ├── config/                       # training configs used for test runs; new configs go here
-├── docs/                         # system design documents (start at docs/README.md)
+├── docs/                         # system design docs, latest results (start at docs/README.md)
 │   └── hardware/                 # training machines: test rig inventory, power caps
 ├── logs/                         # local checkpoints (log_dir "./logs"); gitignored
 ├── src/deepnado/

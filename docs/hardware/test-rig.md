@@ -89,6 +89,11 @@ the peaks sharply at no measurable cost in speed, because the cards average well
 it and it only bites during spikes. If the rig still locks up under the cap, lower it further (for
 example 130 W on the 1080s and 115 W on the 1070s).
 
+The 30-epoch run that followed (2026-11-30, 19:46 to 23:31, caps on the whole time) also finished
+without a lock-up. Its 10-second readings averaged 513 W of total GPU power, with a highest reading
+of 973 W and 14 readings above 900 W. Single cards still read up to 213 W (1080, 150 W cap) and
+179 W (1070, 130 W cap), and GPU temperatures peaked at 66 °C.
+
 ### Applying the caps
 
 ```bash

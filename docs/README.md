@@ -19,6 +19,7 @@ inline.
 | 5 | [Training and evaluation](05-training-and-evaluation.md) | Loss, optimizer, learning-rate schedule, multi-GPU training, metrics, checkpoints, honest test scores |
 | 6 | [Operations](06-operations.md) | Configuration reference, running jobs, outputs, troubleshooting |
 | 7 | [Design decisions and known issues](07-decisions-and-known-issues.md) | Why things are the way they are, and what is currently wrong or unfinished |
+| 8 | [Results and recommendations](08-results-and-recommendations.md) | Scores and learning curves from the latest full run, and what to change next |
 | — | [Hardware](hardware/README.md) | The machines training runs on: the [test rig](hardware/test-rig.md)'s inventory, GPU power caps, thermals and memory limits |
 
 ## The system in one picture
@@ -70,6 +71,7 @@ flowchart LR
 | **Feature map** | The image-like output of a convolution layer. |
 | **Pooling** | Downsampling a feature map by keeping the max (or average) in each small window. |
 | **Overfitting** | Fitting the training data so closely that performance on new data gets worse. |
+| **Underfitting** | Not yet having learned what the training data can teach: training and validation scores are both mediocre and close together. |
 | **Train / validation / test** | Data used to fit weights / to choose between epochs or settings / to report a final, untouched score. |
 | **Checkpoint** | A saved copy of the model's weights (and optimizer state) at some point in training. |
 | **DDP** | Distributed Data Parallel: one copy of the model per GPU, each on a different slice of the data, gradients averaged across GPUs every step. |

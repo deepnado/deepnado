@@ -26,6 +26,7 @@ class TornadoLikelihood(nn.Module):
         start_filters: int = 64,
         background_flag: float = -3.0,
         include_range_folded: bool = True,
+        drop_rate: float = 0.1,
     ):
         super(TornadoLikelihood, self).__init__()
         self.input_shape = shape
@@ -48,16 +49,31 @@ class TornadoLikelihood(nn.Module):
         in_channels = (len(input_variables) + int(self.include_range_folded)) * self.n_sweeps
         in_coords = self.c_shape[0]
         self.blk1 = VggBlock(
-            in_channels, in_coords, start_filters, kernel_size=3, n_convs=2, drop_rate=0.1
+            in_channels, in_coords, start_filters, kernel_size=3, n_convs=2, drop_rate=drop_rate
         )  # (60,120)
         self.blk2 = VggBlock(
-            start_filters, in_coords, 2 * start_filters, kernel_size=3, n_convs=2, drop_rate=0.1
+            start_filters,
+            in_coords,
+            2 * start_filters,
+            kernel_size=3,
+            n_convs=2,
+            drop_rate=drop_rate,
         )  # (30,60)
         self.blk3 = VggBlock(
-            2 * start_filters, in_coords, 4 * start_filters, kernel_size=3, n_convs=3, drop_rate=0.1
+            2 * start_filters,
+            in_coords,
+            4 * start_filters,
+            kernel_size=3,
+            n_convs=3,
+            drop_rate=drop_rate,
         )  # (15,30)
         self.blk4 = VggBlock(
-            4 * start_filters, in_coords, 8 * start_filters, kernel_size=3, n_convs=3, drop_rate=0.1
+            4 * start_filters,
+            in_coords,
+            8 * start_filters,
+            kernel_size=3,
+            n_convs=3,
+            drop_rate=drop_rate,
         )  # (7,15)
 
         self.head = nn.Sequential(

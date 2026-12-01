@@ -1,5 +1,7 @@
 import pytorch_lightning as pl
+import functools
 import json
+import math
 import os
 import torch
 from torch import optim, nn
@@ -113,12 +115,17 @@ class LightningWrapper(pl.LightningModule):
         super().__init__()
         self.model = None
         if config["model"] == "baseline":
-            self.model = TornadoLikelihood()
+            self.model = TornadoLikelihood(
+                start_filters=config.get("start_filters", 64),
+                drop_rate=config.get("dropout", 0.1),
+            )
         self.lr = config["learning_rate"]
         self.label_smoothing = config["label_smooth"]
         self.weight_decay = config["weight_decay"]
-        self.lr_decay_rate = config["lr_decay_rate"]
-        self.lr_decay_steps = config["lr_decay_steps"]
+        self.lr_schedule = config.get("lr_schedule", "exponential")
+        self.warmup_epochs = config.get("warmup_epochs", 0)
+        self.lr_decay_rate = config.get("lr_decay_rate")
+        self.lr_decay_steps = config.get("lr_decay_steps")
         if config["loss"] == "cce":
             # Per-sample losses (reduction="none") so the w* sample weights can be applied.
             self.loss = nn.CrossEntropyLoss(
@@ -252,18 +259,47 @@ class LightningWrapper(pl.LightningModule):
         self.log_dict(metrics, on_step=False, on_epoch=True, prog_bar=False, logger=True)
 
     def configure_optimizers(self):
-        optimizer = optim.Adam(self.parameters(), lr=self.lr, weight_decay=self.weight_decay)
+        # AdamW: weight decay is applied to the weights directly ("decoupled"), rather than added
+        # to the gradient as an L2 penalty that Adam's per-weight step sizes would then rescale.
+        optimizer = optim.AdamW(self.parameters(), lr=self.lr, weight_decay=self.weight_decay)
 
-        # Exponential decay per optimizer step: lr * rate**(step / lr_decay_steps), i.e. Keras
-        # ExponentialDecay(staircase=False) as in the TorNet baseline. (This used to be a StepLR
-        # stepped per *epoch* with step_size=lr_decay_steps, so the LR never actually decayed.)
-        rate, steps = self.lr_decay_rate, self.lr_decay_steps
+        if self.lr_schedule == "cosine":
+            # Linear warmup over warmup_epochs, then a half cosine down to 0 at the last step.
+            # estimated_stepping_batches is the whole run's optimizer steps on this rank, which
+            # under DDP is the same on every rank.
+            total = max(int(self.trainer.estimated_stepping_batches), 1)
+            warmup = int(round(self.warmup_epochs * total / max(self.trainer.max_epochs, 1)))
+            lr_lambda = functools.partial(
+                cosine_with_warmup, total_steps=total, warmup_steps=warmup
+            )
+        else:
+            # Exponential decay per optimizer step: lr * rate**(step / lr_decay_steps), i.e. Keras
+            # ExponentialDecay(staircase=False) as in the TorNet baseline.
+            lr_lambda = functools.partial(
+                exponential_decay, rate=self.lr_decay_rate, decay_steps=self.lr_decay_steps
+            )
         scheduler = {
-            "scheduler": LambdaLR(optimizer, lr_lambda=lambda step: rate ** (step / steps)),
+            "scheduler": LambdaLR(optimizer, lr_lambda=lr_lambda),
             "interval": "step",
             "frequency": 1,
         }
         return [optimizer], [scheduler]
+
+
+def exponential_decay(step, rate, decay_steps):
+    """LR multiplier rate**(step / decay_steps) (Keras ExponentialDecay, staircase=False)."""
+    return rate ** (step / decay_steps)
+
+
+def cosine_with_warmup(step, total_steps, warmup_steps):
+    """
+    LR multiplier: rises linearly from 1/warmup_steps to 1 over the first warmup_steps steps, then
+    follows a half cosine from 1 down to 0 at total_steps.
+    """
+    if step < warmup_steps:
+        return (step + 1) / warmup_steps
+    progress = min((step - warmup_steps) / max(total_steps - warmup_steps, 1), 1.0)
+    return 0.5 * (1.0 + math.cos(math.pi * progress))
 
 
 def validate_log_config(config):
@@ -319,8 +355,31 @@ def validate_log_config(config):
     ), "mlflow_s3_endpoint_url must be a non-empty string (or omitted)."
     for key in ("log_visuals", "mlflow_log_checkpoints"):
         assert isinstance(config.get(key, True), bool), f"{key} must be true or false."
-    assert config["lr_decay_steps"] > 0 and 0 < config["lr_decay_rate"] <= 1
+    lr_schedule = config.get("lr_schedule", "exponential")
+    assert lr_schedule in LR_SCHEDULES, f"lr_schedule must be one of {LR_SCHEDULES}"
+    if lr_schedule == "exponential":
+        assert config["lr_decay_steps"] > 0 and 0 < config["lr_decay_rate"] <= 1
+    warmup_epochs = config.get("warmup_epochs", 0)
+    assert (
+        isinstance(warmup_epochs, (int, float)) and 0 <= warmup_epochs < config["epochs"]
+    ), "warmup_epochs must be >= 0 and less than epochs."
+    assert lr_schedule == "cosine" or warmup_epochs == 0, "warmup_epochs needs lr_schedule cosine."
+    seed = config.get("seed")
+    assert seed is None or (
+        isinstance(seed, int) and not isinstance(seed, bool)
+    ), "seed must be an integer (or omitted for an unseeded run)."
+    dropout = config.get("dropout", 0.1)
+    assert isinstance(dropout, (int, float)) and 0 <= dropout < 1, "dropout must be in [0, 1)."
+    az_shift = config.get("augment_az_shift", 0)
+    assert (
+        isinstance(az_shift, int) and 0 <= az_shift < 60
+    ), "augment_az_shift must be an integer number of azimuth bins in [0, 60)."
+    start_filters = config.get("start_filters", 64)
+    assert isinstance(start_filters, int) and start_filters >= 1, "start_filters must be >= 1."
     return config
+
+
+LR_SCHEDULES = ["exponential", "cosine"]
 
 
 CHECKPOINT_METRIC = "val_AUCPR"
@@ -350,6 +409,11 @@ def train(logger, data_root, training_config):
     # Read the config file
     with open(training_config) as f:
         config = validate_log_config(json.load(f))
+    if config.get("seed") is not None:
+        # Seeds Python, NumPy and torch in every process, and the data loader workers. It also sets
+        # PL_GLOBAL_SEED, which Lightning's DistributedSampler uses for its per-epoch shuffle.
+        # cuDNN kernels are still nondeterministic, so seeded runs are close, not bit-identical.
+        pl.seed_everything(config["seed"], workers=True)
     if config.get("mlflow_s3_endpoint_url"):
         # Where MLflow uploads artifacts (images, checkpoints) when its artifact store is S3 or
         # MinIO. An existing environment variable wins. Credentials come from ~/.aws/credentials
@@ -382,6 +446,8 @@ def train(logger, data_root, training_config):
             "train",
             config["train_years"],
             weights=weights,
+            shuffle=True,  # reshuffle every epoch (the val and test loaders keep a fixed order)
+            az_shift=config.get("augment_az_shift", 0),  # augmentation: training data only
             subset="fit",
             **split,
             **common,
@@ -393,7 +459,13 @@ def train(logger, data_root, training_config):
         # Legacy behaviour: validate on the test split. Choosing the best epoch on it makes the
         # val_* (and any test_* on the same years) scores optimistic.
         train_loader = TornadoDataLoader().get_dataloader(
-            data_root, "train", config["train_years"], weights=weights, **common
+            data_root,
+            "train",
+            config["train_years"],
+            weights=weights,
+            shuffle=True,
+            az_shift=config.get("augment_az_shift", 0),
+            **common,
         )
         val_loader = TornadoDataLoader().get_dataloader(
             data_root, "test", config["val_years"], **common

@@ -1,6 +1,6 @@
 {
     "model": "baseline",
-    "epochs": 15,
+    "epochs": 20,
     "batch_size": 32,
     "train_years": [
         2013,
@@ -27,12 +27,13 @@
         2021,
         2022
     ],
-    "start_filters": 48,
-    "learning_rate": 0.0001,
-    "weight_decay": 0.001,
-    "lr_decay_steps": 1386,
-    "lr_decay_rate": 0.958,
-    "l2_reg": 1e-05,
+    "start_filters": 64,
+    "dropout": 0.2,
+    "learning_rate": 0.0005,
+    "weight_decay": 0.05,
+    "lr_schedule": "cosine",
+    "warmup_epochs": 1,
+    "augment_az_shift": 16,
     "wN": 1.0,
     "w0": 1.0,
     "w1": 1.0,
@@ -45,8 +46,9 @@
     "mlflow_name": "e2e",
     "mlflow_tracking_uri": "http://mnemosyne.local:5555",
     "mlflow_s3_endpoint_url": "http://mnemosyne.local:9000",
-    "job_name": "full_2013-2022_holdout10_test2013-2022_15ep",
+    "job_name": "full_2013-2022_holdout10_test2013-2022_20ep_cosine_reg",
     "log_dir": "./logs",
     "devices": -1,
-    "cache_dir": "/home/reedjo/tornet_cache"
+    "cache_dir": "/home/reedjo/tornet_cache",
+    "seed": 1234
 }

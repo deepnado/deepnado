@@ -138,3 +138,83 @@ def test_lr_decays_exponentially_per_step():
         sched["scheduler"].step()
     # 20 steps with decay_steps=10 and rate=0.5 -> 1e-3 * 0.5**2
     assert optimizer.param_groups[0]["lr"] == pytest.approx(2.5e-4)
+
+
+def test_cosine_with_warmup_shape():
+    from deepnado.trainer import cosine_with_warmup
+
+    total, warmup = 100, 10
+    lrs = [cosine_with_warmup(s, total, warmup) for s in range(total + 1)]
+    assert lrs[0] == pytest.approx(0.1)  # first warmup step
+    assert lrs[warmup - 1] == pytest.approx(1.0)  # warmup ends at the full LR
+    assert lrs[warmup] == pytest.approx(1.0)
+    assert lrs[55] == pytest.approx(0.5)  # half way through the cosine
+    assert lrs[total] == pytest.approx(0.0)
+    assert all(a >= b for a, b in zip(lrs[warmup:], lrs[warmup + 1 :]))  # monotone decay
+
+
+def test_cosine_schedule_uses_run_length():
+    config = _load_config()
+    config.update({"lr_schedule": "cosine", "warmup_epochs": 1, "epochs": 4, "learning_rate": 1e-3})
+    config = validate_log_config(config)
+    module = LightningWrapper(config)
+    train_loader = TornadoDataLoader().get_dataloader(
+        RESOURCE_DIR, "test", years=[2020], batch_size=1, workers=0, tilt_last=False
+    )  # 4 samples -> 4 steps/epoch, 16 steps in all, 4 of them warmup
+    lrs = []
+
+    class Spy(pl.Callback):
+        def on_train_batch_start(self, trainer, *_):
+            lrs.append(trainer.optimizers[0].param_groups[0]["lr"])
+
+    trainer = pl.Trainer(
+        accelerator="cpu",
+        devices=1,
+        max_epochs=4,
+        logger=False,
+        enable_checkpointing=False,
+        enable_progress_bar=False,
+        limit_val_batches=0,
+        callbacks=[Spy()],
+    )
+    trainer.fit(module, train_dataloaders=train_loader)
+    assert isinstance(trainer.optimizers[0], torch.optim.AdamW)
+    assert len(lrs) == 16
+    assert lrs[0] == pytest.approx(2.5e-4) and lrs[3] == pytest.approx(1e-3)
+    assert lrs[-1] < 1e-4
+
+
+def test_start_filters_reaches_model():
+    config = _load_config()
+    config["start_filters"] = 8
+    assert LightningWrapper(config).model.blk1.n_output_channels == 8
+
+
+def test_validate_rejects_bad_schedule_settings():
+    config = _load_config()
+    with pytest.raises(AssertionError):
+        validate_log_config({**config, "lr_schedule": "step"})
+    with pytest.raises(AssertionError):
+        validate_log_config({**config, "warmup_epochs": 1})  # warmup needs cosine
+    with pytest.raises(AssertionError):
+        validate_log_config({**config, "seed": "1"})
+    cosine = {k: v for k, v in config.items() if not k.startswith("lr_decay")}
+    validate_log_config({**cosine, "lr_schedule": "cosine", "seed": 7})
+
+
+def test_train_loader_shuffles_only_when_asked():
+    from torch.utils.data import RandomSampler, SequentialSampler
+
+    loader = TornadoDataLoader()
+    kw = dict(years=[2020], batch_size=2, workers=0, tilt_last=False)
+    assert isinstance(
+        loader.get_dataloader(RESOURCE_DIR, "test", shuffle=True, **kw).sampler, RandomSampler
+    )
+    assert isinstance(loader.get_dataloader(RESOURCE_DIR, "test", **kw).sampler, SequentialSampler)
+
+
+def test_dropout_reaches_model():
+    config = _load_config()
+    config["dropout"] = 0.3
+    model = LightningWrapper(validate_log_config(config)).model
+    assert model.blk1.drop.p == 0.3 and model.blk4.drop.p == 0.3

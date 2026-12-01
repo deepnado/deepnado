@@ -67,6 +67,32 @@ def compute_coordinates(d, min_range_m=2125.0, include_az=True, tilt_last=True):
     return c
 
 
+def random_azimuth_shift(d, max_shift, tilt_last=True):
+    """
+    Training augmentation: shifts every radar variable and the range-folded mask by the same random
+    number of azimuth bins in [-max_shift, max_shift], as if the scene were rotated about the radar.
+    Bins shifted in from the edge are filled with NaN (the model's "no data") or 0 for the mask.
+    Rotation keeps radial velocity valid and keeps the storm's direction of rotation, unlike a
+    mirror flip. The coordinates (r, 1/r) don't depend on azimuth, so they are left alone.
+    Expects one sample, before batching: [az, rng, tilt] if tilt_last else [tilt, az, rng].
+    """
+    shift = int(torch.randint(-max_shift, max_shift + 1, (1,)))
+    if shift == 0:
+        return d
+    axis = -3 if tilt_last else -2
+    for key in list(constants.ALL_VARIABLES) + ["range_folded_mask"]:
+        if key not in d:
+            continue
+        x = d[key]
+        fill = 0 if key == "range_folded_mask" else float("nan")
+        out = torch.full_like(x, fill)
+        n = x.shape[axis]
+        src = x.narrow(axis, max(-shift, 0), n - abs(shift))
+        out.narrow(axis, max(shift, 0), n - abs(shift)).copy_(src)
+        d[key] = out
+    return d
+
+
 def split_x_y(d: Dict[str, np.ndarray]):
     """
     Splits dict into X,y, where y are tornado labels
