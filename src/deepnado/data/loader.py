@@ -49,6 +49,15 @@ class TransformAddCoordinates:
         return add_coordinates(data, self.include_az, self.tilt_last)
 
 
+class TransformAzimuthShift:
+    def __init__(self, max_shift, tilt_last):
+        self.max_shift = max_shift
+        self.tilt_last = tilt_last
+
+    def __call__(self, data):
+        return preprocess.random_azimuth_shift(data, self.max_shift, tilt_last=self.tilt_last)
+
+
 class TransformSampleWeight:
     def __init__(self, weights):
         self.weights = weights
@@ -88,6 +97,8 @@ class TornadoDataLoader:
         cache_dir: str = None,
         holdout_fraction: float = 0.0,
         subset: str = "all",
+        shuffle: bool = False,
+        az_shift: int = 0,
     ):
         """
         Initializes torch.utils.data.DataLoader for training CNN Tornet baseline.
@@ -103,6 +114,10 @@ class TornadoDataLoader:
         cache_dir - optional cache built by deepnado-cache; read instead of the .nc files
         holdout_fraction, subset - split off a held-out set of whole storm episodes:
                     subset="fit" excludes them, "holdout" returns only them, "all" ignores the split
+        shuffle - reshuffle the samples every epoch (use for training only). Under DDP, Lightning
+                    swaps in a DistributedSampler that keeps this setting.
+        az_shift - training augmentation: shift each sample by a random number of azimuth bins
+                    in [-az_shift, az_shift] (0 turns it off)
         select_keys - Only generate a subset of keys from each tornet sample
         tilt_last - If True (default), order of dimensions is left as [batch,azimuth,range,tilt]
                     If False, order is permuted to [batch,tilt,azimuth,range]
@@ -138,8 +153,10 @@ class TornadoDataLoader:
             numpy_to_torch,
             remove_time_dim,
             TransformAddCoordinates(include_az=include_az, tilt_last=tilt_last),
-            split_x_y,
         ]
+        if az_shift > 0:
+            transform_list.append(TransformAzimuthShift(az_shift, tilt_last))
+        transform_list.append(split_x_y)
 
         if weights:
             transform_list.append(TransformSampleWeight(weights))
@@ -172,6 +189,7 @@ class TornadoDataLoader:
         loader = DataLoader(
             dataset,
             batch_size=batch_size,
+            shuffle=shuffle,
             num_workers=workers,
             persistent_workers=workers > 0,  # don't re-spawn workers every epoch
             pin_memory=True,

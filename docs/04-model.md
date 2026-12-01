@@ -37,7 +37,9 @@ flowchart TB
     O -->|"in LightningWrapper"| MP --> P
 ```
 
-The network has about 8.1 million trainable parameters (at the default `start_filters=64`).
+The network has about 8.1 million trainable parameters at the default `start_filters=64`, which
+the block widths above assume. The config's `start_filters` sets the first block's width, and each
+later block doubles it. The TorNet paper used 48 (about 4.6 million parameters).
 
 ## Input preparation
 
@@ -85,8 +87,9 @@ then a 2× downsample, with the filter count doubling at each stage (64 → 128 
 1. runs 2 or 3 `CoordConv2D` layers with "same" padding (output size = input size);
 2. max-pools features and coordinates by 2 with TensorFlow-style "same" padding
    (`maxpool2d_same`), so odd sizes round up (15 → 8);
-3. applies **dropout** (p = 0.1) in training: randomly zeroes 10% of activations each step, so the
-   network can't rely on any one feature, which reduces overfitting.
+3. applies **dropout** in training: randomly zeroes a fraction of activations each step (the config's
+   `dropout`, default 0.1, so 10%), so the network can't rely on any one feature, which reduces
+   overfitting.
 
 ## From likelihood map to a decision
 

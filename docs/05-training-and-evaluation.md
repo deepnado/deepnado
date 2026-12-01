@@ -12,8 +12,8 @@ flowchart TB
     FWD --> LOSS["Loss<br/>mean(w × cross_entropy(logits, y))"]
     LOSS --> BWD["Backward pass<br/>gradients of loss w.r.t. every weight"]
     BWD --> SYNC["DDP: average gradients across GPUs"]
-    SYNC --> OPT["Adam step: update weights"]
-    OPT --> LR["LR scheduler step: decay learning rate"]
+    SYNC --> OPT["AdamW step: update weights"]
+    OPT --> LR["LR scheduler step: warm up or decay the learning rate"]
     LR --> MET["Update running train metrics"]
     MET --> NEXT
     NEXT -- no --> VAL["Validation pass<br/>(no gradients, no dropout, no weights)"]
@@ -50,29 +50,56 @@ stops with an error if weights are present, which they always are from `train()`
 ## Optimizer and learning-rate schedule
 
 **Adam** adapts the step size for each weight individually based on the history of its gradients.
-It is the standard default for CNNs.
+It is the standard default for CNNs. deepnado uses **AdamW**, the variant that applies weight decay
+directly to the weights. (Plain Adam adds weight decay to the gradient, where its per-weight step
+sizes rescale it, which weakens it unevenly.)
 
-- `learning_rate` sets the base step size (e.g. 1e-4).
-- `weight_decay` (e.g. 0.001) pulls weights slightly toward zero each step, a mild guard against
-  overfitting.
+- `learning_rate` sets the base step size (e.g. 5e-4).
+- `weight_decay` (e.g. 0.01) pulls weights slightly toward zero each step, a mild guard against
+  overfitting. AdamW multiplies it by the learning rate, so it is usually larger than an Adam value.
 
-The learning rate decays smoothly with every optimizer step:
+The learning rate changes with every optimizer step. `lr_schedule` picks how.
+
+**`cosine`** (used by the full-run config). For the first `warmup_epochs` the LR climbs in a straight
+line from near zero to `learning_rate`. This **warmup** keeps a high learning rate from knocking the
+untrained network off course in its first steps. After that the LR falls along a half cosine curve
+to zero at the last step, so the final epochs fine-tune with small steps. The run length comes from
+Lightning's `estimated_stepping_batches`, so the curve fits any number of GPUs or epochs.
+
+```mermaid
+xychart-beta
+    title "Cosine schedule: lr=5e-4, 1 warmup epoch, 30 epochs"
+    x-axis "epoch" [0, 1, 5, 10, 15, 20, 25, 30]
+    y-axis "LR (×1e-4)" 0 --> 5
+    line [0, 5, 4.77, 3.9, 2.64, 1.33, 0.36, 0]
+```
+
+**`exponential`** (the default, and the TorNet baseline's schedule):
 
 ```
 lr(step) = learning_rate × lr_decay_rate ^ (step / lr_decay_steps)
 ```
 
 With `lr_decay_rate=0.958` and `lr_decay_steps=1386`, the LR drops 4.2% every 1,386 steps. This is
-Keras's `ExponentialDecay(staircase=False)`, which the TorNet baseline used. Big steps early make
-fast progress; small steps later let the weights settle. The current LR is logged each epoch.
+Keras's `ExponentialDecay(staircase=False)`. On 6 GPUs an epoch is only ~811 steps, so over 15
+epochs it lowers the LR by just 30%.
 
 ```mermaid
 xychart-beta
-    title "Learning rate vs. step (lr=1e-4, rate=0.958, decay_steps=1386)"
+    title "Exponential schedule: lr=1e-4, rate=0.958, decay_steps=1386"
     x-axis "step (thousands)" [0, 5, 10, 15, 20, 25, 30]
     y-axis "LR (×1e-5)" 0 --> 10
     line [10, 8.57, 7.34, 6.29, 5.38, 4.61, 3.95]
 ```
+
+The current LR is logged each epoch.
+
+## Reproducibility
+
+With `seed` set, `train()` calls `pl.seed_everything(seed, workers=True)` before building anything.
+That fixes weight initialization, dropout masks, data loader workers and the per-epoch training
+shuffle. cuDNN still picks some nondeterministic GPU kernels, so two runs with one seed are close but
+not bit-identical. Judge a change by several seeds, not one run.
 
 ## Multi-GPU training
 

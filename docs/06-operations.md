@@ -103,9 +103,15 @@ Configs for this machine live in `config/` at the repo root (version-controlled)
 | `val_years` | if `val_fraction` is 0 | list of int | Years from the `test` split to validate on |
 | `val_fraction` | no (default 0) | 0 ≤ x < 1 | Fraction of train-split storm episodes held out for validation |
 | `test_years` | no | non-empty list of int | Test-split years to score the best checkpoint on |
-| `learning_rate` | yes | 1e-10 – 5.0 | Base Adam learning rate |
-| `weight_decay` | yes | float | Adam weight decay |
-| `lr_decay_steps`, `lr_decay_rate` | yes | > 0; (0, 1] | Per-step exponential LR decay |
+| `learning_rate` | yes | 1e-10 – 5.0 | Base AdamW learning rate |
+| `weight_decay` | yes | float | AdamW (decoupled) weight decay |
+| `lr_schedule` | no (default `exponential`) | `exponential` / `cosine` | Per-step LR schedule |
+| `lr_decay_steps`, `lr_decay_rate` | with `exponential` | > 0; (0, 1] | Per-step exponential LR decay |
+| `warmup_epochs` | no (default 0) | 0 ≤ x < `epochs`; `cosine` only | Linear LR warmup before the cosine decay |
+| `seed` | no | int | Seeds the run (`pl.seed_everything`); omit for an unseeded run |
+| `dropout` | no (default 0.1) | 0 ≤ x < 1 | Dropout rate after each model block |
+| `augment_az_shift` | no (default 0) | int, 0–59 | Training-only augmentation: random azimuth shift of up to ±N bins (0.5° each) |
+| `start_filters` | no (default 64) | int ≥ 1 | Filters in the model's first block; later blocks double it |
 | `loss` | yes | `cce` / `hinge` / `mae` | Loss function (use `cce`) |
 | `label_smooth` | yes | float | Label smoothing for `cce` |
 | `head` | yes | `"maxpool"` | Validated only; see known issues |
@@ -119,7 +125,6 @@ Configs for this machine live in `config/` at the repo root (version-controlled)
 | `log_visuals` | no (default `true`) | bool | Log charts and radar images each validation epoch |
 | `mlflow_log_checkpoints` | no (default `true`) | bool | Upload best and last checkpoints when training ends |
 | `devices` | yes | `-1` or list of GPU ids | `-1` uses all GPUs |
-| `start_filters`, `l2_reg` | no | | Present in configs but **currently ignored** |
 
 ## Outputs
 
