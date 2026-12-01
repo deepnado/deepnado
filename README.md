@@ -166,6 +166,7 @@ with an error that gives the command to build it.
 deepnado/
 ├── config/                       # training configs used for test runs; new configs go here
 ├── docs/                         # system design documents (start at docs/README.md)
+│   └── hardware/                 # training machines: test rig inventory, power caps
 ├── logs/                         # local checkpoints (log_dir "./logs"); gitignored
 ├── src/deepnado/
 │   ├── deepnado.py               # CLI entry point (deepnado)
@@ -186,7 +187,7 @@ deepnado/
 ├── tests/unit/                   # pytest suite; sample data in tests/unit/resources
 ├── scripts/                      # developer scratch scripts (not packaged)
 │   ├── run_detached.sh           # run a long job detached, log to logs/runs/
-│   └── gpu_telemetry.sh          # log GPU temperature/power to logs/telemetry/
+│   └── gpu_telemetry.sh          # log GPU power/temp and system health to logs/telemetry/
 ├── pyproject.toml, setup.py, requirements.txt, VERSION.txt
 ├── CLAUDE.md                     # guidance for Claude Code
 └── README.md
@@ -213,8 +214,10 @@ image (it needs the `plotting` extra and `matplotlib`). See the [scripts README]
 
 For long training runs, start the job with `scripts/run_detached.sh <name> deepnado -v -c <config>`.
 It keeps running if the SSH or Claude Code session ends, and logs to `logs/runs/` instead of `/tmp`.
-`scripts/gpu_telemetry.sh` records GPU temperature and power draw every 10 s to `logs/telemetry/`,
-so the readings before a crash survive it (`scripts/gpu_telemetry.sh stop` ends it).
+`scripts/gpu_telemetry.sh` records GPU temperature and power draw, plus CPU temperature, memory and
+swap, every 10 s to `logs/telemetry/`, so the readings before a crash survive it
+(`scripts/gpu_telemetry.sh stop` ends it). On the test rig, cap the GPUs' power before a multi-GPU
+run; see [Hardware](docs/hardware/test-rig.md#power).
 
 ## Reference
 

@@ -11,5 +11,6 @@ build functional code blocks prior to integration with the package command line 
    from the terminal with `setsid nohup`, logging to `logs/runs/<name>-<timestamp>.log`, with
    `exit=N` as the last line.
 3. gpu_telemetry.sh - Logs GPU temperature, power draw, clocks and utilisation every 10 s (or the
-   number of seconds given) to `logs/telemetry/gpu-<timestamp>.csv`, line-buffered so the readings
-   before a crash survive. `gpu_telemetry.sh stop` ends it.
+   number of seconds given) to `logs/telemetry/gpu-<timestamp>.csv`, and CPU/NVMe temperature,
+   load, free memory and swap use to `logs/telemetry/system-<timestamp>.csv`. Both are flushed line
+   by line so the readings before a crash survive. `gpu_telemetry.sh stop` ends it.
