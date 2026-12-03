@@ -177,6 +177,12 @@ uploaded to MLflow). `config/` is version controlled; `logs/` is gitignored.
   their path relative to the data root, and doesn't track changes to the reader: rebuild it (delete
   the year directory) if `_read_file` changes what it returns. A year directory without its
   `COMPLETE` marker counts as missing.
+- Clean up between runs: disk space is tight (the 4-frame temporal cache leaves ~86 GB free on the
+  1 TB drive). After a run's MLflow upload and test pass finish, delete its local
+  `logs/<job_name>/<run id>/checkpoints/` (the best and last checkpoints are on MLflow), unless
+  `scripts/compare_tornet.py` still needs them locally. Keep the old 64-filter series' checkpoints
+  (`logs/v7_*`–`v11_*`, `logs/full_*`): their MLflow runs were deleted, so the local files may be
+  the only copies. Check `df -h /` before starting a run.
 - Start long runs with `scripts/run_detached.sh <name> deepnado -v -c <config>` (log in
   `logs/runs/`, survives the session ending) and `scripts/gpu_telemetry.sh` (GPU and system health in
   `logs/telemetry/`). A Claude Code background shell dies with the session, and `/tmp` is cleared
@@ -197,7 +203,10 @@ uploaded to MLflow). `config/` is version controlled; `logs/` is gitignored.
   and evaluation, operations, decisions and known issues, results and recommendations from the
   latest full run; index in `docs/README.md`), and
   `docs/hardware/` describes the training machines (`test-rig.md`: inventory, GPU power caps,
-  thermals, memory). Keep them up
+  thermals, memory). `docs/temporal_model/` is the design of the planned 4-frame model
+  (architectures, changes to the baseline, new config keys, hardware fit, experiment plan with a
+  planned `config/temporal/` series and MLflow experiment `temporal`); nothing in it is implemented
+  yet, so mark it done there as pieces land. Keep them up
   to date in the same change too: update the affected pages, their Mermaid diagrams, the config
   reference in `docs/06-operations.md`, and the known-issues table in
   `docs/07-decisions-and-known-issues.md` (remove an entry when it is fixed, add one when you find a

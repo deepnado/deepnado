@@ -149,7 +149,13 @@ This is not applied yet.
 
 ## Disk
 
-On 2026-11-30, 375 GB of 915 GB is free. The sample cache uses 142 GB and each checkpoint ~97 MB.
+On 2026-12-03, 370 GB of 915 GB is free. The sample cache uses 142 GB, the extracted TorNet data
+(`/opt/tornet_data`) 153 GB, and the original download tarballs (`/home/reedjo/data/TorNet_Data`)
+another 142 GB that duplicate it. Each checkpoint is ~97 MB. Direct reads from the cache run at
+3.0 GB/s. The network link to mnemosyne is 1 GbE (~110 MB/s).
+
+The temporal model needs more space and loads the CPU harder; what this rig can and can't do for
+it is in [Temporal model: hardware fit](../temporal_model/05-hardware-fit.md).
 
 ## Monitoring a run
 
