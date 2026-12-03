@@ -11,7 +11,7 @@ from deepnado.trainer import train
 
 class DeepNadoEntry:
 
-    def __init__(self, logger, data_root_cli=None, training_config_path=None) -> None:
+    def __init__(self, logger, data_root_cli=None, training_config_path=None, seed=None) -> None:
         self._config = ApplicationConfig()
         self._config.parse_config_file()
         self._logger: Logger = logger
@@ -24,6 +24,7 @@ class DeepNadoEntry:
                 "User provided -d/-dataroot option via CLI. Will use as dataroot path."
             )
             self._logger.debug(f"Configured DATA_ROOT = {self._config.DATA_ROOT}")
+        self._seed = seed
         if training_config_path:
             self._training_config_path = training_config_path
             self._logger.debug("User provided training config path. Training will be executed.")
@@ -31,7 +32,7 @@ class DeepNadoEntry:
     def run(self):
         self._logger.debug("Executing...")
         if self._training_config_path:
-            train(self._logger, self._config.DATA_ROOT, self._training_config_path)
+            train(self._logger, self._config.DATA_ROOT, self._training_config_path, seed=self._seed)
 
 
 def main():
@@ -56,5 +57,7 @@ def main():
     if verbose:
         logger.debug("The -v verbosity flag was set. Log Level overridden to DEBUG.")
 
-    deepnado = DeepNadoEntry(logger, data_root_cli=args.dataroot, training_config_path=args.config)
+    deepnado = DeepNadoEntry(
+        logger, data_root_cli=args.dataroot, training_config_path=args.config, seed=args.seed
+    )
     deepnado.run()

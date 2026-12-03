@@ -1,5 +1,7 @@
 import pytorch_lightning as pl
+import functools
 import json
+import math
 import os
 import torch
 from torch import optim, nn
@@ -113,12 +115,26 @@ class LightningWrapper(pl.LightningModule):
         super().__init__()
         self.model = None
         if config["model"] == "baseline":
-            self.model = TornadoLikelihood()
+            self.model = TornadoLikelihood(
+                start_filters=config.get("start_filters", 48),
+                drop_rate=config.get("dropout", 0.1),
+            )
         self.lr = config["learning_rate"]
         self.label_smoothing = config["label_smooth"]
         self.weight_decay = config["weight_decay"]
-        self.lr_decay_rate = config["lr_decay_rate"]
-        self.lr_decay_steps = config["lr_decay_steps"]
+        self.lr_schedule = config.get("lr_schedule", "exponential")
+        self.warmup_epochs = config.get("warmup_epochs", 0)
+        self.lr_decay_rate = config.get("lr_decay_rate")
+        self.lr_decay_steps = config.get("lr_decay_steps")
+        # Overfitting limit: an epoch can only be chosen as the best checkpoint if train_AUCPR is at
+        # most this much above val_AUCPR (see on_train_epoch_end and best_checkpoint_callback).
+        self.max_train_val_gap = config.get("max_train_val_gap", DEFAULT_MAX_TRAIN_VAL_GAP)
+        self.epoch_scores = {}  # epoch -> {"val_AUCPR", "train_val_gap", "within_gap_limit"}
+        # Stop training once the gap has been over the limit this many epochs in a row (0: never).
+        # Only saves time: the best within-limit checkpoint is still tested afterwards.
+        self.stop_after_gap_epochs = config.get("stop_after_gap_epochs", DEFAULT_STOP_AFTER_GAP)
+        self.epochs_over_gap = 0
+        self.stopped_on_gap_epoch = None
         if config["loss"] == "cce":
             # Per-sample losses (reduction="none") so the w* sample weights can be applied.
             self.loss = nn.CrossEntropyLoss(
@@ -244,6 +260,40 @@ class LightningWrapper(pl.LightningModule):
         probs = torch.softmax(logits.detach(), dim=1)[:, 1]  # P(tornado), [batch]
         return {"loss": loss, "probs": probs, "maps": maps.detach()}
 
+    def on_train_epoch_end(self):
+        """
+        Logs the train/validation AUCPR gap and the checkpoint selection score. Lightning runs the
+        epoch's validation before this hook and has computed the epoch's train metrics by now, and
+        it calls metric-monitoring callbacks (ModelCheckpoint) after it, so they can see both.
+        """
+        metrics = self.trainer.callback_metrics
+        if "train_AUCPR" not in metrics or "val_AUCPR" not in metrics:
+            return  # no validation this epoch
+        val = float(metrics["val_AUCPR"])
+        gap = float(metrics["train_AUCPR"]) - val
+        within = gap <= self.max_train_val_gap
+        self.epoch_scores[self.current_epoch] = {
+            "val_AUCPR": val,
+            "train_val_gap": gap,
+            "within_gap_limit": within,
+        }
+        # AUCPR is in [0, 1], so subtracting 1 ranks every epoch over the limit below every epoch
+        # within it. If no epoch is within the limit, the best over-limit epoch is still chosen
+        # (and train() reports it), rather than an arbitrary one.
+        score = val if within else val - 1.0
+        # The values are already synced across ranks (torchmetrics), so sync_dist only averages
+        # identical numbers; it keeps Lightning from warning about epoch-level logging under DDP.
+        self.log("train_val_gap", gap, on_step=False, on_epoch=True, sync_dist=True)
+        self.log(SELECTION_METRIC, score, on_step=False, on_epoch=True, sync_dist=True)
+
+        # Early stop on overfitting. This lives here rather than in a callback because ordinary
+        # callbacks' on_train_epoch_end runs before this hook. Every rank sees the same synced
+        # metrics, so every rank makes the same decision.
+        self.epochs_over_gap = 0 if within else self.epochs_over_gap + 1
+        if self.stop_after_gap_epochs and self.epochs_over_gap >= self.stop_after_gap_epochs:
+            self.stopped_on_gap_epoch = self.current_epoch
+            self.trainer.should_stop = True
+
     def _log_metrics(self, metrics, y, logits):
         probs = torch.softmax(logits.detach(), dim=1)[:, 1]  # P(tornado), [batch]
         metrics.update(probs, y.int())
@@ -252,18 +302,47 @@ class LightningWrapper(pl.LightningModule):
         self.log_dict(metrics, on_step=False, on_epoch=True, prog_bar=False, logger=True)
 
     def configure_optimizers(self):
-        optimizer = optim.Adam(self.parameters(), lr=self.lr, weight_decay=self.weight_decay)
+        # AdamW: weight decay is applied to the weights directly ("decoupled"), rather than added
+        # to the gradient as an L2 penalty that Adam's per-weight step sizes would then rescale.
+        optimizer = optim.AdamW(self.parameters(), lr=self.lr, weight_decay=self.weight_decay)
 
-        # Exponential decay per optimizer step: lr * rate**(step / lr_decay_steps), i.e. Keras
-        # ExponentialDecay(staircase=False) as in the TorNet baseline. (This used to be a StepLR
-        # stepped per *epoch* with step_size=lr_decay_steps, so the LR never actually decayed.)
-        rate, steps = self.lr_decay_rate, self.lr_decay_steps
+        if self.lr_schedule == "cosine":
+            # Linear warmup over warmup_epochs, then a half cosine down to 0 at the last step.
+            # estimated_stepping_batches is the whole run's optimizer steps on this rank, which
+            # under DDP is the same on every rank.
+            total = max(int(self.trainer.estimated_stepping_batches), 1)
+            warmup = int(round(self.warmup_epochs * total / max(self.trainer.max_epochs, 1)))
+            lr_lambda = functools.partial(
+                cosine_with_warmup, total_steps=total, warmup_steps=warmup
+            )
+        else:
+            # Exponential decay per optimizer step: lr * rate**(step / lr_decay_steps), i.e. Keras
+            # ExponentialDecay(staircase=False) as in the TorNet baseline.
+            lr_lambda = functools.partial(
+                exponential_decay, rate=self.lr_decay_rate, decay_steps=self.lr_decay_steps
+            )
         scheduler = {
-            "scheduler": LambdaLR(optimizer, lr_lambda=lambda step: rate ** (step / steps)),
+            "scheduler": LambdaLR(optimizer, lr_lambda=lr_lambda),
             "interval": "step",
             "frequency": 1,
         }
         return [optimizer], [scheduler]
+
+
+def exponential_decay(step, rate, decay_steps):
+    """LR multiplier rate**(step / decay_steps) (Keras ExponentialDecay, staircase=False)."""
+    return rate ** (step / decay_steps)
+
+
+def cosine_with_warmup(step, total_steps, warmup_steps):
+    """
+    LR multiplier: rises linearly from 1/warmup_steps to 1 over the first warmup_steps steps, then
+    follows a half cosine from 1 down to 0 at total_steps.
+    """
+    if step < warmup_steps:
+        return (step + 1) / warmup_steps
+    progress = min((step - warmup_steps) / max(total_steps - warmup_steps, 1), 1.0)
+    return 0.5 * (1.0 + math.cos(math.pi * progress))
 
 
 def validate_log_config(config):
@@ -277,6 +356,10 @@ def validate_log_config(config):
         config["model"] in model_options
     ), f'Unknown model type {config["model"]}. Allowed options are {model_options}'
     assert config["batch_size"] >= 1 and config["batch_size"] <= 2048
+    epochs = config.setdefault("epochs", DEFAULT_EPOCHS)
+    assert (
+        isinstance(epochs, int) and not isinstance(epochs, bool) and epochs >= 1
+    ), "epochs must be an integer >= 1."
     assert isinstance(config["train_years"], list) and all(
         isinstance(item, int) for item in config["train_years"]
     )
@@ -319,37 +402,105 @@ def validate_log_config(config):
     ), "mlflow_s3_endpoint_url must be a non-empty string (or omitted)."
     for key in ("log_visuals", "mlflow_log_checkpoints"):
         assert isinstance(config.get(key, True), bool), f"{key} must be true or false."
-    assert config["lr_decay_steps"] > 0 and 0 < config["lr_decay_rate"] <= 1
+    lr_schedule = config.get("lr_schedule", "exponential")
+    assert lr_schedule in LR_SCHEDULES, f"lr_schedule must be one of {LR_SCHEDULES}"
+    if lr_schedule == "exponential":
+        assert config["lr_decay_steps"] > 0 and 0 < config["lr_decay_rate"] <= 1
+    warmup_epochs = config.get("warmup_epochs", 0)
+    assert (
+        isinstance(warmup_epochs, (int, float)) and 0 <= warmup_epochs < config["epochs"]
+    ), "warmup_epochs must be >= 0 and less than epochs."
+    assert lr_schedule == "cosine" or warmup_epochs == 0, "warmup_epochs needs lr_schedule cosine."
+    seed = config.get("seed")
+    assert seed is None or (
+        isinstance(seed, int) and not isinstance(seed, bool)
+    ), "seed must be an integer (or omitted for an unseeded run)."
+    dropout = config.get("dropout", 0.1)
+    assert isinstance(dropout, (int, float)) and 0 <= dropout < 1, "dropout must be in [0, 1)."
+    az_shift = config.get("augment_az_shift", 0)
+    assert (
+        isinstance(az_shift, int) and 0 <= az_shift < 60
+    ), "augment_az_shift must be an integer number of azimuth bins in [0, 60)."
+    start_filters = config.get("start_filters", 48)
+    assert isinstance(start_filters, int) and start_filters >= 1, "start_filters must be >= 1."
+    stop_after = config.get("stop_after_gap_epochs", DEFAULT_STOP_AFTER_GAP)
+    assert (
+        isinstance(stop_after, int) and not isinstance(stop_after, bool) and stop_after >= 0
+    ), "stop_after_gap_epochs must be an integer >= 0 (0 never stops early)."
+    max_gap = config.get("max_train_val_gap", DEFAULT_MAX_TRAIN_VAL_GAP)
+    assert (
+        isinstance(max_gap, (int, float)) and not isinstance(max_gap, bool) and 0 < max_gap <= 1
+    ), "max_train_val_gap must be in (0, 1]."
     return config
 
 
+LR_SCHEDULES = ["exponential", "cosine"]
+
+
 CHECKPOINT_METRIC = "val_AUCPR"
+SELECTION_METRIC = "checkpoint_score"  # val_AUCPR, minus 1 for epochs over the gap limit
+DEFAULT_MAX_TRAIN_VAL_GAP = 0.05
+DEFAULT_EPOCHS = 12
+DEFAULT_STOP_AFTER_GAP = 2
 
 
 def best_checkpoint_callback(dirpath=None):
     """
-    Keeps the epoch with the best val_AUCPR plus the last epoch (last.ckpt, for resuming).
-    AUCPR rather than AUC because tornadoes are ~6% of samples: AUCPR tracks how well the rare
-    positives are found, while AUC can look good with poor precision.
+    Keeps the epoch with the best val_AUCPR among the epochs whose train/validation AUCPR gap is
+    within max_train_val_gap (falling back to the best over-limit epoch only if none is within
+    it), plus the last epoch (last.ckpt, for resuming). AUCPR rather than AUC because tornadoes
+    are ~6% of samples: AUCPR tracks how well the rare positives are found, while AUC can look good
+    with poor precision. It checks at the end of the training epoch, after
+    LightningWrapper.on_train_epoch_end has logged the gap and the selection score.
     """
     return pl.callbacks.ModelCheckpoint(
         dirpath=dirpath,
-        monitor=CHECKPOINT_METRIC,
+        monitor=SELECTION_METRIC,
         mode="max",
         save_top_k=1,
         save_last=True,
-        filename="best-epoch{epoch:02d}-" + CHECKPOINT_METRIC + "{" + CHECKPOINT_METRIC + ":.4f}",
+        save_on_train_epoch_end=True,
+        filename="best-epoch{epoch:02d}-val_AUCPR{val_AUCPR:.4f}-gap{train_val_gap:.3f}",
         auto_insert_metric_name=False,
     )
 
 
-def train(logger, data_root, training_config):
+def report_best_checkpoint(model, checkpoint):
+    """
+    The chosen epoch's scores, from the checkpoint file and the model's per-epoch record:
+    {"epoch", "val_AUCPR", "train_val_gap", "within_gap_limit"}, or None if nothing was chosen.
+    """
+    if not checkpoint.best_model_path:
+        return None
+    epoch = torch.load(checkpoint.best_model_path, map_location="cpu", weights_only=False)["epoch"]
+    return {"epoch": epoch, **model.epoch_scores[epoch]}
+
+
+def apply_seed_override(config, seed):
+    """
+    Returns a copy of config with seed set and "_seed<N>" appended to job_name, so repeats of one
+    config with different seeds get their own MLflow run names and checkpoint directories.
+    seed=None returns the config unchanged.
+    """
+    if seed is None:
+        return config
+    return validate_log_config(
+        {**config, "seed": seed, "job_name": f"{config['job_name']}_seed{seed}"}
+    )
+
+
+def train(logger, data_root, training_config, seed=None):
     logger.debug("Training model...")
     logger.debug(f"Data root is configured to be {data_root}")
     logger.debug(f"Training config path is: {training_config}")
     # Read the config file
     with open(training_config) as f:
-        config = validate_log_config(json.load(f))
+        config = apply_seed_override(validate_log_config(json.load(f)), seed)
+    if config.get("seed") is not None:
+        # Seeds Python, NumPy and torch in every process, and the data loader workers. It also sets
+        # PL_GLOBAL_SEED, which Lightning's DistributedSampler uses for its per-epoch shuffle.
+        # cuDNN kernels are still nondeterministic, so seeded runs are close, not bit-identical.
+        pl.seed_everything(config["seed"], workers=True)
     if config.get("mlflow_s3_endpoint_url"):
         # Where MLflow uploads artifacts (images, checkpoints) when its artifact store is S3 or
         # MinIO. An existing environment variable wins. Credentials come from ~/.aws/credentials
@@ -382,6 +533,8 @@ def train(logger, data_root, training_config):
             "train",
             config["train_years"],
             weights=weights,
+            shuffle=True,  # reshuffle every epoch (the val and test loaders keep a fixed order)
+            az_shift=config.get("augment_az_shift", 0),  # augmentation: training data only
             subset="fit",
             **split,
             **common,
@@ -393,7 +546,13 @@ def train(logger, data_root, training_config):
         # Legacy behaviour: validate on the test split. Choosing the best epoch on it makes the
         # val_* (and any test_* on the same years) scores optimistic.
         train_loader = TornadoDataLoader().get_dataloader(
-            data_root, "train", config["train_years"], weights=weights, **common
+            data_root,
+            "train",
+            config["train_years"],
+            weights=weights,
+            shuffle=True,
+            az_shift=config.get("augment_az_shift", 0),
+            **common,
         )
         val_loader = TornadoDataLoader().get_dataloader(
             data_root, "test", config["val_years"], **common
@@ -441,16 +600,34 @@ def train(logger, data_root, training_config):
     # Train the model
     trainer.fit(model, train_dataloaders=train_loader, val_dataloaders=val_loader)
     logger.debug("Completed Training.")
-    logger.debug(
-        f"Best checkpoint: {checkpoint.best_model_path} "
-        f"({CHECKPOINT_METRIC}={checkpoint.best_model_score})"
-    )
-    if trainer.is_global_zero and checkpoint.best_model_score is not None:
-        run_id = mlflow_logger.run_id
-        mlflow_logger.experiment.set_tag(run_id, "best_checkpoint", checkpoint.best_model_path)
-        mlflow_logger.experiment.log_metric(
-            run_id, f"best_{CHECKPOINT_METRIC}", float(checkpoint.best_model_score)
+    if model.stopped_on_gap_epoch is not None:
+        logger.warning(
+            f"Stopped early after epoch {model.stopped_on_gap_epoch + 1}: the train/validation "
+            f"AUCPR gap was over {model.max_train_val_gap} for {model.stop_after_gap_epochs} "
+            f"epochs in a row. Add regularization before training this long again."
         )
+    best = report_best_checkpoint(model, checkpoint)
+    if best is not None:
+        logger.debug(
+            f"Best checkpoint: {checkpoint.best_model_path} (epoch {best['epoch'] + 1}, "
+            f"{CHECKPOINT_METRIC}={best['val_AUCPR']:.4f}, gap={best['train_val_gap']:.4f})"
+        )
+        if not best["within_gap_limit"]:
+            logger.warning(
+                f"No epoch kept the train/validation AUCPR gap within "
+                f"{model.max_train_val_gap}; the best checkpoint is over the limit "
+                f"(gap {best['train_val_gap']:.4f}). The model overfits: add regularization."
+            )
+    if trainer.is_global_zero and best is not None:
+        run_id = mlflow_logger.run_id
+        client = mlflow_logger.experiment
+        client.set_tag(run_id, "best_checkpoint", checkpoint.best_model_path)
+        client.set_tag(run_id, "best_epoch", str(best["epoch"] + 1))
+        client.set_tag(run_id, "gap_limit_met", str(best["within_gap_limit"]).lower())
+        stopped = model.stopped_on_gap_epoch
+        client.set_tag(run_id, "stopped_on_gap_epoch", "none" if stopped is None else stopped + 1)
+        client.log_metric(run_id, f"best_{CHECKPOINT_METRIC}", best["val_AUCPR"])
+        client.log_metric(run_id, "best_train_val_gap", best["train_val_gap"])
 
     if test_loader is not None:
         # Score the best epoch (not the last one) on the test split; logs test_* metrics.
