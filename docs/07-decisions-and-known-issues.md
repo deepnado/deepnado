@@ -116,7 +116,7 @@ a fix.
 | Unused metric classes | `FromLogitsMetric`, `F1Score`, `ConfusionMatrixMetrics` in `trainer.py` | Dead code; torchmetrics' built-ins are used instead |
 | Subcommand scaffolding is a stub | `cli_parser.py` | No subcommands exist yet |
 | Only the last frame is used | `n_frames=1` throughout; the cache stores one frame | The temporal information in TorNet's 4 frames is unused. Design: [temporal model](temporal_model/README.md) |
-| No disk space for a 4-frame cache | Frames 1–3 need +426 GB (float16); 370 GB free | Delete the redundant download tarballs (142 GB; a copy is kept on another machine) first; see [hardware fit](temporal_model/05-hardware-fit.md#disk-space-without-buying-a-disk) |
+| Little disk headroom with a 4-frame cache | Frames 1–3 need +426 GB (float16); 511 GB free since the download tarballs were removed (2026-12-03) | ~85 GB left once built: clean up local checkpoints between runs; uint8 frames 1–3 (+213 GB) if space runs short. See [hardware fit](temporal_model/05-hardware-fit.md#disk-space-without-buying-a-disk) |
 | Data loading won't keep up at 4 frames as written | CPU-side float32 cast, coordinates and shift in `loader.py`; float32 over PCIe x1 | Planned `gpu_preprocess` moves them to the GPU; see [hardware fit](temporal_model/05-hardware-fit.md#cpu-the-likeliest-bottleneck) |
 | No normalization layers | `TornadoLikelihood` (`models/baseline.py`) | Needs a modest learning rate; at 1e-4 training started slowly (val AUCPR ~0.2 for 7 epochs). A higher LR fixed the slow start |
 | Threshold metrics use a fixed 0.5 | precision/recall/F1 in `trainer.py` | Not a meaningful operating point at ~6% positives; no threshold is tuned on validation |

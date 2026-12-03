@@ -26,7 +26,7 @@ From Apple's March 2026 announcement and press coverage:
 | CPU for data loading | 4 cores / 8 threads, already oversubscribed | 18 cores |
 | Host → GPU copies | PCIe x1 per card (~0.8 GB/s) | None: unified memory |
 | float16 / bfloat16 math | Very slow on Pascal, so no mixed precision | Supported, so mixed precision may help |
-| Disk | 1 TB NVMe, 370 GB free | Internal SSD, size unknown |
+| Disk | 1 TB NVMe, 511 GB free | Internal SSD, size unknown |
 | PyTorch | 2.7.1 + CUDA (pinned for Pascal) | Current PyTorch with the MPS (Metal) backend |
 | Power | Capped GPUs on a 1300 W supply | Laptop: sustained-load thermals are the limit |
 

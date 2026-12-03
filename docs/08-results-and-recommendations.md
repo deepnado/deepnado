@@ -152,10 +152,11 @@ Checked on 2026-12-02 (also in [Data pipeline](03-data-pipeline.md#the-four-time
   depending on the scan mode, so a frame's data can be anything from a moment to several minutes
   older than its stamp. The files don't record the actual scan times, so this jitter can't be
   measured from them.
-- **A few samples reuse a scan.** In a random 3,000 samples, 19 (0.6%) had two frames with
-  identical reflectivity and velocity data. In those samples the radar didn't complete a new scan
-  within 5 minutes, so one frame repeats the previous one. The later frame pairs repeat more often
-  (2→3 and 3→4 about 0.3% each, 1→2 about 0.03%).
+- **A few samples reuse a scan.** 1,577 of all 203,133 samples (0.8%) have two consecutive frames
+  with identical reflectivity and velocity data (full count, 2026-12-03; an earlier 3,000-sample
+  estimate gave 0.6%). In those samples the radar didn't complete a new scan within 5 minutes, so
+  one frame repeats the previous one. The later frame pairs repeat more often (1→2: 387 samples,
+  0.19%; 2→3: 783, 0.39%; 3→4: 811, 0.40%).
 - **Most frames are non-tornadic.** 189,276 samples (93%) are 0 on all four frames. The rest
   mostly turn tornadic part-way through (0001: 6,201; 0011: 4,388; 0111: 1,709), and 1,559 are
   tornadic on all four. The training label is the last frame's label, so the earlier frames show

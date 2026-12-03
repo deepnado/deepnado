@@ -52,5 +52,5 @@
     "job_name": "v4_dropout0.1",
     "log_dir": "./logs",
     "devices": -1,
-    "cache_dir": "/home/reedjo/tornet_cache"
+    "cache_dir": "/opt/tornet_cache"
 }

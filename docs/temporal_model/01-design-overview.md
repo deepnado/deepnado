@@ -14,7 +14,7 @@ Lincoln Lab AMS 2025 abstract could not be read; recheck before claiming novelty
 Each TorNet file holds 4 frames, stamped exactly 300 s apart in every one of the 203,133 files, so
 a sample covers 15 minutes. Each frame has its own label (`frame_labels`), and about 12,300 samples
 become tornadic part-way through. A frame's data is the radar sweep nearest *before* its stamp, so
-the true scan time jitters by up to several minutes, and 0.6% of samples repeat a scan. Details:
+the true scan time jitters by up to several minutes, and 0.8% of samples repeat a scan. Details:
 [Data pipeline: the four time frames](../03-data-pipeline.md#the-four-time-frames).
 
 All four frames cover the **same patch of sky**: one set of azimuth and range bounds per file

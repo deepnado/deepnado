@@ -94,7 +94,7 @@ version and is reported with its gap.
 
 During training only, with probability `temporal.frame_dropout` a sample has one of its earlier frames
 (chosen at random, never the last) replaced by a copy of the frame after it. That is exactly what a
-repeated radar scan looks like, which already happens in 0.6% of samples.
+repeated radar scan looks like, which already happens in 0.8% of samples.
 
 - **Why:** it stops the model from depending on one particular earlier frame, a mild regularizer,
   and makes it robust to real repeated scans and to jitter in scan times.

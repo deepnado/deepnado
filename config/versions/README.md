@@ -10,6 +10,10 @@ Rules:
 
 - **A version is never edited after it has run.** A change, however small, is a new file with the
   next number. That keeps every result traceable to the exact config that produced it.
+  One exception was made: on 2026-12-03 the sample cache moved from the home directory to
+  `/opt/tornet_cache`, and `cache_dir` in v1–v4 was updated to match. That is a file location
+  only; the cached data, and so the results, are unchanged. The MLflow params of those runs still
+  show the old path.
 - **`job_name` is the file name without `.json`**, so the MLflow run, the checkpoint directory and
   the file match.
 - **Add a row below** when a version runs, and fill in its result when it finishes.

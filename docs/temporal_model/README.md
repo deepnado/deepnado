@@ -30,10 +30,11 @@ meant to be the paper's contribution.
 | Piece | Status |
 | --- | --- |
 | Frame timing and labels checked | Done 2026-12-02 ([data pipeline](../03-data-pipeline.md#the-four-time-frames)) |
+| 4-frame cache built and verified | Done 2026-12-03: `deepnado-cache --frames 4`, 567 GB in `/opt/tornet_cache`; full integrity check found no problems |
 | Design (these pages) | Done 2026-12-03 |
 | Hardware benchmarks (Phase 0) | First numbers measured 2026-12-03 (single GPU, random inputs); full set to do |
-| Disk space for earlier frames | To do: delete the local download tarballs (copy kept on another machine) |
-| Implementation | Not started |
+| Disk space for earlier frames | Done 2026-12-03: download tarballs removed; 87 GB free after the 4-frame cache |
+| Implementation | Cache side done (`build_prev_year`); training side not started |
 | Runs | Not started |
 
 ## Glossary additions

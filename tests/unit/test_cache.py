@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from deepnado.data.cache import CachedTornadoDataset, build_year
+from deepnado.data.cache import CachedTornadoDataset, build_prev_year, build_year
 from deepnado.data.dataset import TornadoDataset
 from deepnado.data.loader import TornadoDataLoader
 
@@ -85,3 +85,50 @@ def test_sample_crossing_new_year_is_read_from_its_start_time_year(tmp_path):
         )
         assert len(loader.dataset) == n
         assert len(list(loader)) == n
+
+
+def test_prev_frames_match_netcdf_and_leave_last_frame_untouched(tmp_path):
+    out = str(tmp_path)
+    ydir = build_year(RESOURCE_DIR, out, "test", 2020, workers=2)
+    before = {f: os.path.getmtime(os.path.join(ydir, f)) for f in os.listdir(ydir)}
+    build_prev_year(RESOURCE_DIR, out, "test", 2020, workers=2)
+
+    for f, t in before.items():  # existing last-frame files are not rewritten
+        assert os.path.getmtime(os.path.join(ydir, f)) == t, f
+    assert os.path.exists(os.path.join(ydir, "PREV_COMPLETE"))
+    assert not [f for f in os.listdir(ydir) if "partial" in f]
+
+    radar_prev = np.load(os.path.join(ydir, "radar_prev.npy"))
+    mask_prev = np.load(os.path.join(ydir, "mask_prev.npy"))
+    radar = np.load(os.path.join(ydir, "radar.npy"))
+    with np.load(os.path.join(ydir, "meta_prev.npz")) as z:
+        meta_prev = {k: z[k] for k in z.files}
+    with np.load(os.path.join(ydir, "meta.npz")) as z:
+        filenames, variables, labels = list(z["filenames"]), list(z["variables"]), z["label"]
+
+    assert radar_prev.dtype == np.float16 and mask_prev.dtype == np.uint8
+    assert radar_prev.shape == (len(filenames), 3, len(variables), 2, 120, 240)
+    assert list(meta_prev["filenames"]) == filenames
+    reader = TornadoDataset([])
+    for i, rel in enumerate(filenames):
+        d = reader._read_file(os.path.join(RESOURCE_DIR, rel), n_frames=4, tilt_last=False)
+        for vi, v in enumerate(variables):
+            np.testing.assert_allclose(
+                d[v][:3], radar_prev[i, :, vi], rtol=1e-3, atol=1e-3, equal_nan=True, err_msg=v
+            )
+            # the frame-4 slice of a 4-frame read is what radar.npy already holds
+            np.testing.assert_array_equal(d[v][3].astype(np.float16), radar[i, vi], err_msg=v)
+        np.testing.assert_array_equal(d["range_folded_mask"][:3], mask_prev[i])
+        np.testing.assert_array_equal(d["label"], meta_prev["frame_labels"][i])
+        np.testing.assert_array_equal(d["time"], meta_prev["frame_times"][i])
+        assert meta_prev["frame_labels"][i, -1] == labels[i].ravel()[-1]
+
+    # a second call is a no-op
+    mtime = os.path.getmtime(os.path.join(ydir, "radar_prev.npy"))
+    build_prev_year(RESOURCE_DIR, out, "test", 2020, workers=2)
+    assert os.path.getmtime(os.path.join(ydir, "radar_prev.npy")) == mtime
+
+
+def test_prev_frames_need_the_last_frame_cache(tmp_path):
+    with pytest.raises(FileNotFoundError, match="Build it first"):
+        build_prev_year(RESOURCE_DIR, str(tmp_path), "test", 2020, workers=2)

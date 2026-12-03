@@ -19,8 +19,7 @@ flowchart LR
 
 ## Phase 0: groundwork (no model results)
 
-1. Check the tarball copy on the other machine (checksums), then delete
-   `/home/reedjo/data/TorNet_Data` locally (frees 142 GB).
+1. ~~Remove the local download tarballs~~ (done 2026-12-03: 511 GB free).
 2. Implement the changes in [Changes to the baseline](02-changes-to-baseline.md), with tests.
 3. Build frame 3 for all years (2-frame cache), then frames 1–2 (4-frame cache), timing one year
    first.
