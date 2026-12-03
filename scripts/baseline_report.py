@@ -170,19 +170,34 @@ def load_seed_runs(client, compare, group):
 
 def outcome(run, gap_limit):
     planned = int(run["params"].get("epochs", 0))
-    stopped = run["tags"].get("stopped_on_gap_epoch") not in (None, "none", "None")
-    if stopped or len(run["val"]) < planned:
+    if len(run["val"]) < planned:
         return "Stopped early (gap)"
     if run["metrics"].get("best_train_val_gap", 0) > gap_limit:
         return "Over the gap limit"
+    if run["tags"].get("stopped_on_gap_epoch") not in (None, "none", "None"):
+        # The stop rule fired on the final epoch: the schedule still ran to the end, but the
+        # last epochs were over the limit, so an earlier epoch was chosen.
+        return LATE_GAP
     return "Completed within the gap"
 
 
+LATE_GAP = "Completed; last epochs over the gap"
+
+
+def seed_list(rs):
+    seeds = [str(r["seed"]) for r in rs]
+    if len(seeds) == 1:
+        return f"seed {seeds[0]}"
+    return f"seeds {', '.join(seeds[:-1])} and {seeds[-1]}"
+
+
 def versions_table(path):
-    """Rows of config/versions/README.md's results table, as dicts keyed by its header."""
+    """Rows of config/versions/README.md's first table (the results), keyed by its header."""
     rows, header = [], None
     for line in open(path):
         if not line.startswith("|"):
+            if header is not None:
+                break
             continue
         cells = [c.strip() for c in line.strip().strip("|").split("|")]
         if header is None:
@@ -376,7 +391,8 @@ def build(args):
     chart_comparison(rows, figs["compare"])
     chart_roc_pd(runs, npz, compare["groups"][args.group], figs["rocpd"])
 
-    done = [r for r in runs if outcome(r, gap_limit) == "Completed within the gap"]
+    done = [r for r in runs if outcome(r, gap_limit) in ("Completed within the gap", LATE_GAP)]
+    late = [r for r in runs if outcome(r, gap_limit) == LATE_GAP]
     nc = {r[1]: r for r in rows if r[0] == "NC"}
     pd_row = nc["AUC-PD"]
     lower = [r for r in rows if r[1] != "ACC" and verdict(r[5] - r[2], r[7]) == "Lower"]
@@ -420,7 +436,13 @@ def build(args):
     s.append(Spacer(1, 4))
     summary = [
         f"<b>{len(done)} of {n} seeds</b> trained all {config['epochs']} epochs with the "
-        f"train − validation AUCPR gap within {gap_limit:.2f} at the chosen checkpoint.",
+        f"train − validation AUCPR gap within {gap_limit:.2f} at the chosen checkpoint."
+        + (
+            f" In {len(late)} of them ({seed_list(late)}) the gap "
+            f"went over the limit in the final epochs, so an earlier epoch was chosen."
+            if late
+            else ""
+        ),
         f"Headline metric, AUC-PD on all nulls: <b>{pm(pd_row[5], pd_row[6])}</b> against the "
         f"paper's {pm(pd_row[2], pd_row[3])} (difference {fmt(pd_row[5] - pd_row[2], 3, True)}, "
         f"Welch's t-test p = {fmt(pd_row[7], 2)}).",
@@ -738,26 +760,26 @@ def build(args):
 
     # Conclusion
     s.append(P("Conclusion and next step", H2))
-    if not lower:
-        concl = (
-            "On the paper's protocol, the single-frame deepnado model is comparable to the "
-            "published TorNet CNN: no metric in any view is significantly lower"
-            + (
-                ", and "
-                + ", ".join(f"{r[1]} ({r[0]})" for r in higher)
-                + (" are" if len(higher) > 1 else " is")
-                + " significantly higher."
-                if higher
-                else "."
-            )
+
+    def listing(rs):
+        return ", ".join(f"{r[1]} ({r[0]})" for r in rs)
+
+    same = 9 - len(higher) - len(lower)
+    pd_verdict = verdict(pd_row[5] - pd_row[2], pd_row[7])
+    concl = (
+        "On the paper's protocol, the single-frame deepnado model is "
+        + ("comparable to" if not lower else "close to")
+        + " the published TorNet CNN. On the headline metric, AUC-PD on all nulls, it is "
+        + (
+            "within the run-to-run noise of the paper"
+            if pd_verdict not in ("Higher", "Lower")
+            else f"significantly {pd_verdict.lower()}"
         )
-    else:
-        concl = (
-            "On the paper's protocol, the single-frame deepnado model is close to the published "
-            "TorNet CNN but significantly lower on "
-            + ", ".join(f"{r[1]} ({r[0]})" for r in lower)
-            + "."
-        )
+        + f". Of the 9 AUC, AUC-PD and CSI scores, {same} are not significantly different"
+        + (f"; it is significantly higher on {listing(higher)}" if higher else "")
+        + (f" and significantly lower on {listing(lower)}" if lower else "")
+        + "."
+    )
     s.append(P(concl))
     s.append(Spacer(1, 4))
     s.append(

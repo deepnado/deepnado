@@ -37,7 +37,7 @@ flowchart TB
     O -->|"in LightningWrapper"| MP --> P
 ```
 
-The network has about 4.6 million trainable parameters at the default `start_filters=48`, the
+The network has about 4.7 million trainable parameters at the default `start_filters=48`, the
 TorNet paper's width, which the block widths above assume. The config's `start_filters` sets the
 first block's width, and each later block doubles it. 64 (about 8.1 million parameters) was tried
 in earlier runs; 48 is the project's standard.

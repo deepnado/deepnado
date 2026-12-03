@@ -5,7 +5,7 @@ baseline, what their learning curves say about the model, and what to change nex
 each full run that changes the picture.
 
 The runs restarted on 2026-12-02 with the model fixed at **48 start filters** (the TorNet paper's
-width, about 4.6 million parameters). Earlier results, from a 64-filter series, were removed.
+width, about 4.7 million parameters). Earlier results, from a 64-filter series, were removed.
 
 ## Goal
 
@@ -51,6 +51,38 @@ gap grew (0.030, 0.040, 0.048). v4 is at the edge of the limit (0.051 at epoch 1
 go lower at 12 epochs.
 `scripts/compare_tornet.py` re-scores a checkpoint with all of the paper's metrics and views.
 
+### v4 over 5 seeds: the baseline
+
+v4 was re-run with seeds 1–5 to compare like-for-like with the paper's 5-seed mean. The full
+write-up, with charts and per-epoch histories, is
+[`baseline/baseline-report.pdf`](baseline/baseline-report.pdf); the per-seed rows are in
+[`config/versions/README.md`](../config/versions/README.md#seed-runs).
+
+- **All 5 trained the full 12 epochs** and chose a checkpoint within the gap limit. In seeds 1 and 5
+  the gap went over 0.05 in epochs 11–12 (the stop rule fired on the last epoch), so the checkpoint
+  fell back to epoch 9 and 10. Seed 5 also started slowly, trailing the others until about epoch 6,
+  and scored lowest.
+- **The single seed-1234 run (0.538) was a lucky draw.** Over 5 seeds, test AUCPR is 0.524 ± 0.008.
+
+Mean ± standard deviation over 5 seeds against the paper's CNN, with Welch's t-test p-values:
+
+| View | Metric | Paper CNN | v4 (5 seeds) | p | Verdict |
+| --- | --- | --- | --- | --- | --- |
+| All nulls | AUC | 0.876 ± 0.005 | 0.885 ± 0.003 | 0.02 | Higher |
+| All nulls | AUC-PD | 0.529 ± 0.009 | 0.524 ± 0.008 | 0.38 | No significant difference |
+| All nulls | CSI | 0.349 ± 0.007 | 0.340 ± 0.006 | 0.07 | No significant difference |
+| Random nulls | AUC | 0.925 ± 0.006 | 0.935 ± 0.002 | 0.01 | Higher |
+| Random nulls | AUC-PD | 0.744 ± 0.011 | 0.772 ± 0.006 | <0.01 | Higher |
+| Random nulls | CSI | 0.516 ± 0.013 | 0.545 ± 0.003 | 0.01 | Higher |
+| Warning nulls | AUC | 0.791 ± 0.005 | 0.796 ± 0.004 | 0.15 | No significant difference |
+| Warning nulls | AUC-PD | 0.570 ± 0.007 | 0.558 ± 0.007 | 0.03 | Lower |
+| Warning nulls | CSI | 0.362 ± 0.007 | 0.354 ± 0.005 | 0.09 | No significant difference |
+
+**Verdict: comparable to the paper.** On the headline metric (AUC-PD, all nulls) the two are
+within each other's run-to-run noise. Ours separates tornadoes from random storms better, and is
+slightly worse at telling tornadoes from tornado warnings that didn't produce one, the hardest view.
+This is the baseline the temporal model has to beat.
+
 ## Lessons carried over from the earlier series
 
 These come from the removed 64-filter runs and shaped v1's config:
@@ -77,20 +109,20 @@ These come from the removed 64-filter runs and shaped v1's config:
 
 ```mermaid
 flowchart LR
-    A["1. Baseline: complete<br/>within the gap"] --> B["2. Seed runs<br/>(mean ± std)"]
+    A["1. Baseline: complete<br/>within the gap (done)"] --> B["2. Seed runs<br/>(done)"]
     B --> C["3. Use all 4 frames"]
     C --> D["4. Add BatchNorm"]
     D --> E["5. Tune the threshold<br/>on validation"]
 ```
 
-### 1. Reach the baseline
+### 1. Reach the baseline (done: v4)
 
 Run versions until one meets the goal above. If a run stops early on the gap, add one notch of
 regularization (weight decay 0.05 → 0.1, label smoothing 0.1 → 0.2, dropout 0.3 → 0.4); shorten
 the 12 epochs only if regularization can't hold the gap. If it completes with validation still
 rising, try a higher learning rate or lighter regularization rather than more epochs.
 
-### 2. Run several seeds
+### 2. Run several seeds (done: see above)
 
 Re-run the baseline config with 3–5 seeds and report the mean and standard deviation of the paper's
 metrics on all three views. That makes the comparison with the paper like-for-like and measures our
@@ -104,6 +136,34 @@ TorNet stores 4 radar frames per sample, but the cache keeps only the last. How 
 across frames is a strong tornado signal, and the TorNet paper named it as future work. The
 simplest approach is to stack the frames as extra input channels. This needs a cache rebuild at
 about 4× the disk space and a change to the model's first layer.
+
+**Check the frame spacing first.** Stacking frames as channels assumes every sample's 4 frames are
+evenly spaced and cover the same length of time; if they aren't, the model sees a different motion
+per channel from sample to sample. Each file stores the frame times in its `time` variable
+(seconds since 1970) and a per-frame tornado label in `frame_labels`.
+
+Checked on 2026-12-02:
+
+- **Stored times are uniform.** All 203,133 files (train and test, 2013–2022) have exactly 4
+  frames, stamped exactly 300 s (5 min) apart, so every sample spans 15 minutes. There are no
+  exceptions, and none of the files failed to read.
+- **The stamps are the requested times, not the scan times.** The paper says each frame uses the
+  radar sweep *nearest before* its stamp. Radar volume scans repeat roughly every 4–10 minutes
+  depending on the scan mode, so a frame's data can be anything from a moment to several minutes
+  older than its stamp. The files don't record the actual scan times, so this jitter can't be
+  measured from them.
+- **A few samples reuse a scan.** In a random 3,000 samples, 19 (0.6%) had two frames with
+  identical reflectivity and velocity data. In those samples the radar didn't complete a new scan
+  within 5 minutes, so one frame repeats the previous one. The later frame pairs repeat more often
+  (2→3 and 3→4 about 0.3% each, 1→2 about 0.03%).
+- **Most frames are non-tornadic.** 189,276 samples (93%) are 0 on all four frames. The rest
+  mostly turn tornadic part-way through (0001: 6,201; 0011: 4,388; 0111: 1,709), and 1,559 are
+  tornadic on all four. The training label is the last frame's label, so the earlier frames show
+  the build-up before a tornado.
+
+So stacking the frames as channels is sound: the nominal spacing is a fixed 5 minutes, with a few
+minutes of jitter in the actual scan times. A repeated frame just reads as no change and is rare
+enough to leave in.
 
 ### 4. Add normalization layers to the model
 
