@@ -205,4 +205,4 @@ uploaded to MLflow). `config/` is version controlled; `logs/` is gitignored.
   picture. They are written for engineers who aren't ML specialists, so define ML terms and keep
   diagrams in Mermaid.
 - Format with black (line length 100) and keep flake8 clean. pre-commit runs both.
-- License: AGPL-3.0.
+- License: AGPL-3.0-only (`LICENSE`, declared in `pyproject.toml`).
