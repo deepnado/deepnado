@@ -188,6 +188,7 @@ deepnado/
 ├── docs/                         # system design docs, latest results (start at docs/README.md)
 │   ├── baseline/                 # PDF report: the single-frame baseline vs. the TorNet paper
 │   ├── hardware/                 # training machines: test rig inventory, power caps
+│   ├── temporal_model/           # design of the planned multi-frame (temporal) model
 │   └── references/               # papers the results are compared against (TorNet, AIES 2025)
 ├── logs/                         # local checkpoints (log_dir "./logs"); gitignored
 ├── src/deepnado/

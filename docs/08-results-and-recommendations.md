@@ -165,6 +165,9 @@ So stacking the frames as channels is sound: the nominal spacing is a fixed 5 mi
 minutes of jitter in the actual scan times. A repeated frame just reads as no change and is rare
 enough to leave in.
 
+The design (early vs. late fusion, (2+1)D and ConvLSTM, new config keys, whether the test rig can
+run it, and the experiment plan) is in [Temporal model design](temporal_model/README.md).
+
 ### 4. Add normalization layers to the model
 
 `TornadoLikelihood` stacks 10 CoordConv layers without normalization. **Batch normalization
