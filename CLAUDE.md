@@ -12,7 +12,7 @@ CNN baseline for detecting tornadoes in NEXRAD radar data (netCDF files). The in
 
 ```bash
 python -m venv venv && . ./venv/bin/activate
-pip install -e .[test]                      # dev install (add [plotting] for PyQt5)
+pip install -e .[test]                      # dev install (add [plotting] for PyQt5, [report] for PDFs)
 pytest                                      # all tests (tests/unit, sample data in tests/unit/resources)
 pytest tests/unit/test_dataloader.py -k data_loader   # a single test
 black . --config=pyproject.toml             # format (line length 100)
@@ -31,19 +31,23 @@ this machine. Use them for test runs, and put every new config there too (not in
 - `config/e2e_config.json`: quick end-to-end check, 2 epochs on 2020 (validated on test 2020).
 - `config/large_e2e_config.json`: larger run, 8 epochs on train 2016–2020, validated on test
   2021–2022 (~4 min/epoch on the 6 GPUs).
-- `config/full_e2e_config.json`: full run on every year. Trains on the train split for 2013–2022
-  with 10% of storm episodes held out for validation (`val_fraction`), then scores the best
-  checkpoint on the whole test split, 2013–2022. 20 epochs, batch size 32, AdamW at 5e-4 with 1
-  warmup epoch and cosine decay, regularized with `weight_decay` 0.05, `dropout` 0.2 and
-  `augment_az_shift` 16, seed 1234 (~2.5 h). Its `test_*` metrics are the unbiased ones
-  to report.
+- `config/versions/vN_<description>.json`: the full runs, one file per version (v1, v2, ...), with
+  an index and results table in `config/versions/README.md`. Each trains on the train split for
+  2013–2022 with 10% of storm episodes held out for validation (`val_fraction`), then scores the
+  best checkpoint on the whole test split, 2013–2022; their `test_*` metrics are the unbiased ones
+  to report. **Never edit a version after it has run**: any change, however small, is a new file
+  with the next number, its `job_name` set to the file name, and a new row in the index. The newest
+  is `v4_dropout0.1.json` (48 filters, 12 epochs, batch size 32, AdamW 3e-4 with warmup and cosine decay,
+  dropout 0.1, `augment_az_shift` 24, `label_smooth` 0.1, weight decay 0.05, seed 1234, the
+  default gap limit; ~1 h 25). Versions hold `epochs` (12, also the code default) and
+  `batch_size` (32) fixed and vary the rest, unless a config overfits.
 
 All of them use the MLflow server in their `mlflow_tracking_uri` (with artifacts in the MinIO store
 at `mlflow_s3_endpoint_url`) and the sample cache at
 `/home/reedjo/tornet_cache` (train and test, all years 2013–2022, are built). A config that uses other
 years needs those years cached first (`deepnado-cache`, see Commands). Run from the repo root so
 `.dnrc` supplies the data root, or pass `-d /opt/tornet_data`:
-`deepnado -v -c config/e2e_config.json`. All three set `log_dir` to `./logs`, so checkpoints land
+`deepnado -v -c config/e2e_config.json`. They all set `log_dir` to `./logs`, so checkpoints land
 in `logs/<job_name>/<mlflow run id>/checkpoints/` under the directory you run from (and are also
 uploaded to MLflow). `config/` is version controlled; `logs/` is gitignored.
 
@@ -51,7 +55,8 @@ uploaded to MLflow). `config/` is version controlled; `logs/` is gitignored.
 
 - `src/deepnado/deepnado.py`: `main()` parses the CLI, sets up logging, and builds `DeepNadoEntry`,
   which calls `trainer.train()` when `-c` is passed.
-- `config/`: `cli_parser.py` (argparse; flags `-v -d -l -c`; the subcommand scaffolding is a stub),
+- `config/`: `cli_parser.py` (argparse; flags `-v -d -l -c -s`, where `-s/--seed` overrides
+  the config's `seed` and appends `_seed<N>` to `job_name` via `trainer.apply_seed_override`; the subcommand scaffolding is a stub),
   `config.py` (`ApplicationConfig`, which finds `.dnrc` in the current directory and then `~`),
   `file_parser.py` (reads the `[DEEPNADO] dataroot=` INI file).
 - `data/`: `utils.query_catalog` filters `<data_root>/catalog.csv` by `type` (train/test) and by
@@ -80,8 +85,14 @@ uploaded to MLflow). `config/` is version controlled; `logs/` is gitignored.
   random rotation about the radar, never a mirror); validation and test keep a fixed order and are
   never augmented. `dropout` sets the model's dropout rate.
   Epoch-level torchmetrics (AUC, AUCPR, accuracy, precision, recall, F1, PosRate, MeanProb) are
-  logged as `train_*`/`val_*`. `train()` keeps the best-`val_AUCPR` checkpoint plus `last.ckpt`
-  (`best_checkpoint_callback`), records the best path/score in MLflow, and, if `test_years` is set,
+  logged as `train_*`/`val_*`. `LightningWrapper.on_train_epoch_end` logs `train_val_gap`
+  (`train_AUCPR - val_AUCPR`) and `checkpoint_score` (`val_AUCPR`, minus 1 if the gap is over
+  `max_train_val_gap`), and sets `trainer.should_stop` once the gap has been over the limit for
+  `stop_after_gap_epochs` epochs in a row. That logic lives in the module hook, not a callback,
+  because plain callbacks' `on_train_epoch_end` runs before the module's, while metric-monitoring
+  callbacks (`ModelCheckpoint`) run after it. `train()` keeps the best-`checkpoint_score` checkpoint
+  plus `last.ckpt` (`best_checkpoint_callback`, `save_on_train_epoch_end=True`), records the chosen
+  epoch, its gap and `gap_limit_met` in MLflow (`report_best_checkpoint`), and, if `test_years` is set,
   runs `trainer.test(ckpt_path="best")` on the test split (`test_*` metrics). With `val_fraction`
   set, validation comes from held-out train-split episodes instead of the test split. `validate_log_config` asserts that the
   JSON config is well formed. `train()` logs only to MLflow (TensorBoard was dropped): metrics,
@@ -96,7 +107,16 @@ uploaded to MLflow). `config/` is version controlled; `logs/` is gitignored.
 - `plotting/`: polar radar plots (`plot.py`), with colormaps in `legacy.py` and `cmaps.pkl`.
 - `common/constants.py`: radar variable names, `CHANNEL_MIN_MAX` normalization ranges, and the log
   level map.
-- `scripts/`: developer scratch scripts, not packaged.
+- `scripts/`: developer scratch scripts, not packaged. `compare_tornet.py` re-scores checkpoints on
+  the test split with the TorNet paper's metrics and views (AUC, AUC-PD, best CSI and ACC, for all
+  nulls / random / warnings vs. confirmed) to compare with the paper's Table 2. Checkpoints given
+  one NAME (repeated, or `NAME='<glob>'`) form a group, summarized as mean ± sample std next to the
+  paper's 5-seed CNN numbers (`PAPER_CNN`); `--out` also records each checkpoint's path.
+  `baseline_report.py` (needs the `report` extra) turns a seed group's compare output plus the
+  seeds' MLflow histories into a self-contained PDF (no MLflow links or server settings in it):
+  setup, differences from the paper, the version history from `config/versions/README.md`, the
+  seed runs, and the comparison table with Welch's t-test p-values. The baseline report lives in
+  `docs/baseline/`. The paper's PDF is in `docs/references/`.
 
 ## Gotchas
 
@@ -119,11 +139,14 @@ uploaded to MLflow). `config/` is version controlled; `logs/` is gitignored.
   `--cors-allowed-origins`) listing every address the UI is opened at, the UI loads but spins:
   its POSTs get `403 Cross-origin request blocked`. Scripts and training are unaffected (no
   `Origin` header), so check with `curl -X POST -H "Origin: http://mnemosyne.local:5555" ...`.
-- Don't let the model overfit. After every training run, compare `train_AUCPR` with `val_AUCPR`
-  per epoch in MLflow. Treat it as overfitting if the gap at the best epoch is more than about 0.05,
-  or if `val_AUCPR` falls (or `val_loss` rises) for several epochs while `train_AUCPR` keeps
-  climbing. The 30-epoch cosine run without regularization did exactly that (train 0.79 vs.
-  validation 0.60; see `docs/08-results-and-recommendations.md`). When you raise the learning rate,
+- Don't let the model overfit. Treat it as overfitting if the gap (`train_AUCPR - val_AUCPR`) at
+  the best epoch is more than 0.05, or if `val_AUCPR` falls (or `val_loss` rises) for several
+  epochs while `train_AUCPR` keeps climbing. `train()` enforces the first rule: checkpoint
+  selection skips epochs over `max_train_val_gap`, and training stops after
+  `stop_after_gap_epochs` over-limit epochs in a row. After every run, check the `gap_limit_met`
+  and `stopped_on_gap_epoch` tags. An early stop means the config needs more regularization,
+  not a looser limit. A 30-epoch cosine run without regularization did exactly that (train 0.79 vs.
+  validation 0.60). When you raise the learning rate,
   lengthen training, or enlarge the model, keep the regularization (`augment_az_shift`, `dropout`,
   `weight_decay`) in the config, and report the gap with the results. Don't trade it away for
   test score silently: the regularized run scored 0.023 lower on test than the overfit one, so

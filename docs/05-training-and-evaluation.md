@@ -18,8 +18,11 @@ flowchart TB
     MET --> NEXT
     NEXT -- no --> VAL["Validation pass<br/>(no gradients, no dropout, no weights)"]
     VAL --> LOG["Compute and log epoch metrics"]
-    LOG --> CK["Checkpoint if val_AUCPR improved; always save last.ckpt"]
-    CK --> MORE{"More epochs?"}
+    LOG --> GAP["gap = train_AUCPR − val_AUCPR"]
+    GAP --> CK["Checkpoint if val_AUCPR is the best so far<br/>among epochs with gap ≤ max_train_val_gap;<br/>always save last.ckpt"]
+    CK --> STOP{"Gap over the limit<br/>stop_after_gap_epochs<br/>epochs in a row?"}
+    STOP -- yes --> END
+    STOP -- no --> MORE{"More epochs?"}
     MORE -- yes --> START
     MORE -- no --> END(["fit() returns"])
 ```
@@ -161,13 +164,35 @@ quality across all thresholds at once:
 `best_checkpoint_callback()` keeps two files in
 `<log_dir>/<job_name>/<mlflow run id>/checkpoints/`:
 
-- `best-epochNN-val_AUCPR0.xxxx.ckpt`: the epoch with the highest `val_AUCPR`.
+- `best-epochNN-val_AUCPR0.xxxx-gap0.xxx.ckpt`: the best epoch that isn't overfitting (below).
 - `last.ckpt`: the final epoch, for resuming.
 
-After training, the best path and score are recorded in MLflow (`best_checkpoint` tag,
-`best_val_AUCPR` metric), and both files (~97 MB each) are uploaded to the run's artifacts, so a
-model can be retrieved from MLflow without access to the training machine. Set
-`mlflow_log_checkpoints: false` to skip the upload.
+### The overfitting limit
+
+**Overfitting** means the model memorizes its training samples instead of learning patterns that
+carry over to new storms. Its sign is a growing **gap** between the training score and the
+validation score. At the end of every epoch, `LightningWrapper.on_train_epoch_end` computes
+`train_val_gap = train_AUCPR − val_AUCPR` and logs it.
+
+- **Checkpoint selection respects the limit.** The best checkpoint is the epoch with the highest
+  `val_AUCPR` among epochs whose gap is at most `max_train_val_gap` (default 0.05). Internally, an
+  over-limit epoch's score (`checkpoint_score`) is its `val_AUCPR` minus 1, so it ranks below every
+  epoch within the limit. If no epoch is within the limit, the best over-limit epoch is kept and
+  `train()` warns.
+- **Training stops early when the limit keeps being broken.** Once the gap has been over the limit
+  for `stop_after_gap_epochs` epochs in a row (default 2; 0 turns it off), training stops and the
+  best within-limit checkpoint is tested. This only saves time: an early stop is a signal to add
+  regularization (see [Results](08-results-and-recommendations.md)). Two in a row rather than one,
+  because the per-epoch gap wobbles by about ±0.01.
+
+With augmentation and dropout on, the gap is negative early in a run: training is scored on
+altered samples with dropout active, validation on clean ones.
+
+After training, MLflow records the chosen checkpoint (`best_checkpoint`, `best_epoch`,
+`gap_limit_met` and `stopped_on_gap_epoch` tags; `best_val_AUCPR` and `best_train_val_gap`
+metrics), and both files (~97 MB each) are uploaded to the run's artifacts, so a model can be
+retrieved from MLflow without access to the training machine. Set `mlflow_log_checkpoints: false`
+to skip the upload.
 
 ## Honest scores: validation vs. test
 
@@ -206,7 +231,8 @@ is named `job_name`.
 | --- | --- |
 | Every config value | Parameters |
 | Losses, metrics, learning rate | Metrics (per epoch; `train_loss_step` every 50 steps) |
-| Best checkpoint path and score | `best_checkpoint` tag, `best_val_AUCPR` metric |
+| Train/validation gap | `train_val_gap` and `checkpoint_score` metrics (per epoch) |
+| Best checkpoint | `best_checkpoint`, `best_epoch`, `gap_limit_met`, `stopped_on_gap_epoch` tags; `best_val_AUCPR`, `best_train_val_gap` metrics |
 | Charts and radar images | Images, one series per key, one image per epoch |
 | Best and last checkpoints | Artifacts |
 

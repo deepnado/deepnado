@@ -23,7 +23,7 @@ class TornadoLikelihood(nn.Module):
         shape: Tuple[int] = (2, 120, 240),  # (tilt, az, rng): channels first
         c_shape: Tuple[int] = (2, 120, 240),  # (coord channels, az, rng)
         input_variables: List[str] = ALL_VARIABLES,
-        start_filters: int = 64,
+        start_filters: int = 48,
         background_flag: float = -3.0,
         include_range_folded: bool = True,
         drop_rate: float = 0.1,

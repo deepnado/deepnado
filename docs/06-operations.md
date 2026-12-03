@@ -62,16 +62,44 @@ deepnado -v -c config/e2e_config.json
 
 ### Long runs
 
-A full run takes about 2 hours with all 6 GPUs at full load. On the test rig, apply the GPU power
+A full 30-epoch run takes about 3.75 hours (~7.5 min/epoch) with all 6 GPUs at full load. On the test rig, apply the GPU power
 caps first ([Hardware](hardware/test-rig.md#applying-the-caps)). Start it detached so it survives the
 SSH (or Claude Code) session that launched it, and record GPU telemetry alongside it:
 
 ```bash
 scripts/gpu_telemetry.sh                                     # GPU and system health every 10 s → logs/telemetry/
-scripts/run_detached.sh full deepnado -v -c config/full_e2e_config.json
+scripts/run_detached.sh v1 deepnado -v -c config/versions/v1_48filters_lr3e-4_12ep.json
 tail -f logs/runs/full-*.log                                 # last line is exit=N when done
 scripts/gpu_telemetry.sh stop
 ```
+
+### Repeating a config with several seeds
+
+One run's score includes some luck from its random seed. To measure that, repeat the config with
+several seeds, one after another (each run uses all 6 GPUs), and summarize them. `-s N` overrides
+the config's `seed` and appends `_seed<N>` to `job_name`, so each repeat gets its own MLflow run and
+checkpoint directory:
+
+```bash
+scripts/run_detached.sh seeds bash -c 'for s in 1 2 3 4 5; do deepnado -v -c config/versions/vN_<description>.json -s $s; done'
+python scripts/compare_tornet.py -d /opt/tornet_data --cache-dir /home/reedjo/tornet_cache \
+    --out logs/compare/seeds base='logs/<job_name>_seed*/*/checkpoints/best-*.ckpt'
+```
+
+`compare_tornet.py` scores each seed's best checkpoint, then prints the group's mean ± sample
+standard deviation for each TorNet view next to the paper's 5-seed CNN result (its Table 2).
+
+To write that up as a PDF (setup, differences from the paper, how the config was chosen, each
+seed's training curves, and the comparison with significance tests), install the `report` extra
+and run:
+
+```bash
+python scripts/baseline_report.py -c config/versions/vN_<description>.json \
+    --compare logs/compare/seeds --group base -o docs/baseline/baseline-report.pdf
+```
+
+It reads each seed's training history from MLflow but copies the numbers into the PDF, so the
+report stands on its own and contains no MLflow links.
 
 Both write under `logs/` rather than `/tmp`, which is cleared on reboot. Neither helps if the whole
 machine goes down: if that happens, the newest `best-*.ckpt` is still on disk and can be tested on
@@ -81,14 +109,18 @@ its own, logging into the same MLflow run (`MLFlowLogger(run_id=…)` then `trai
 
 ## Configs in this repo
 
-Configs for this machine live in `config/` at the repo root (version-controlled). Put new ones there.
+Configs for this machine live in `config/` at the repo root (version-controlled). Full training
+runs are versioned in `config/versions/` as `vN_<description>.json`, one file per run, with an index
+and results table in [`config/versions/README.md`](../config/versions/README.md). A version is never
+edited after it has run: a change is a new file with the next number, its `job_name` set to the file
+name.
 
 | File | Purpose |
 | --- | --- |
 | `config/config.json` | Dev run: 15 epochs on 2020, batch size 2, MLflow experiment `dev` |
 | `config/e2e_config.json` | Quick end-to-end check: 2 epochs on 2020 |
 | `config/large_e2e_config.json` | 8 epochs on train 2016–2020, validated on test 2021–2022 (~4 min/epoch on 6 GPUs) |
-| `config/full_e2e_config.json` | Full run: 15 epochs on train 2013–2022 with 10% of episodes held out for validation, best checkpoint tested on test 2013–2022 |
+| `config/versions/vN_<description>.json` | Full runs: train 2013–2022 with 10% of episodes held out for validation, best checkpoint tested on test 2013–2022. One file per version; see its README |
 | `src/deepnado/config/example_train_config.json` | Packaged example to copy from |
 
 ## Training config reference
@@ -96,7 +128,7 @@ Configs for this machine live in `config/` at the repo root (version-controlled)
 | Key | Required | Type / allowed | Meaning |
 | --- | --- | --- | --- |
 | `model` | yes | `"baseline"` | Model architecture |
-| `epochs` | yes | int | Passes over the training data |
+| `epochs` | no (default 12) | int ≥ 1 | Passes over the training data |
 | `batch_size` | yes | 1–2048 | Samples per step **per GPU** |
 | `nworkers` | yes | int | DataLoader worker processes per GPU process |
 | `train_years` | yes | list of int | Years from the `train` split to train on |
@@ -111,7 +143,9 @@ Configs for this machine live in `config/` at the repo root (version-controlled)
 | `seed` | no | int | Seeds the run (`pl.seed_everything`); omit for an unseeded run |
 | `dropout` | no (default 0.1) | 0 ≤ x < 1 | Dropout rate after each model block |
 | `augment_az_shift` | no (default 0) | int, 0–59 | Training-only augmentation: random azimuth shift of up to ±N bins (0.5° each) |
-| `start_filters` | no (default 64) | int ≥ 1 | Filters in the model's first block; later blocks double it |
+| `max_train_val_gap` | no (default 0.05) | 0 < x ≤ 1 | Overfitting limit on `train_AUCPR − val_AUCPR` for checkpoint selection |
+| `stop_after_gap_epochs` | no (default 2) | int ≥ 0 | Stop after this many over-limit epochs in a row; 0 never stops early |
+| `start_filters` | no (default 48) | int ≥ 1 | Filters in the model's first block; later blocks double it |
 | `loss` | yes | `cce` / `hinge` / `mae` | Loss function (use `cce`) |
 | `label_smooth` | yes | float | Label smoothing for `cce` |
 | `head` | yes | `"maxpool"` | Validated only; see known issues |
@@ -130,12 +164,13 @@ Configs for this machine live in `config/` at the repo root (version-controlled)
 
 ```
 logs/<job_name>/<mlflow run id>/checkpoints/
-├── best-epochNN-val_AUCPR0.xxxx.ckpt
+├── best-epochNN-val_AUCPR0.xxxx-gap0.xxx.ckpt
 └── last.ckpt
 ```
 
 Plus an MLflow run under experiment `mlflow_name` holding all config values as parameters, every
-logged metric, the `best_checkpoint` tag and `best_val_AUCPR`, the charts and radar images, and
+logged metric, the best-checkpoint tags and metrics (`best_checkpoint`, `best_epoch`,
+`gap_limit_met`, `stopped_on_gap_epoch`, `best_val_AUCPR`, `best_train_val_gap`), the charts and radar images, and
 copies of both checkpoints. `logs/`, `mlflow.db` and `mlruns/` are gitignored.
 
 ## Troubleshooting

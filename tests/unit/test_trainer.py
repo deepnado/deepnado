@@ -190,6 +190,20 @@ def test_start_filters_reaches_model():
     assert LightningWrapper(config).model.blk1.n_output_channels == 8
 
 
+def test_epochs_defaults_to_12():
+    config = _load_config()
+    config.pop("epochs", None)
+    assert validate_log_config(config)["epochs"] == 12
+    with pytest.raises(AssertionError):
+        validate_log_config({**config, "epochs": 0})
+
+
+def test_model_defaults_to_48_start_filters():
+    config = _load_config()
+    config.pop("start_filters", None)
+    assert LightningWrapper(config).model.blk1.n_output_channels == 48
+
+
 def test_validate_rejects_bad_schedule_settings():
     config = _load_config()
     with pytest.raises(AssertionError):
@@ -218,3 +232,109 @@ def test_dropout_reaches_model():
     config["dropout"] = 0.3
     model = LightningWrapper(validate_log_config(config)).model
     assert model.blk1.drop.p == 0.3 and model.blk4.drop.p == 0.3
+
+
+class _ScriptedScores(LightningWrapper):
+    """LightningWrapper whose train/val AUCPR per epoch are scripted. They are logged as
+    torchmetrics objects, like the real metrics, so Lightning computes them at the same point."""
+
+    def __init__(self, config, train_scores, val_scores):
+        super().__init__(config)
+        from torchmetrics import MeanMetric
+
+        self.train_scores, self.val_scores = train_scores, val_scores
+        self.train_m, self.val_m = MeanMetric(), MeanMetric()
+        self.w = torch.nn.Parameter(torch.zeros(1))
+
+    def training_step(self, batch, _):
+        self.train_m.update(torch.tensor(self.train_scores[self.current_epoch]))
+        self.log("train_AUCPR", self.train_m, on_step=False, on_epoch=True)
+        return (self.w**2).sum()
+
+    def validation_step(self, batch, _):
+        self.val_m.update(torch.tensor(self.val_scores[self.current_epoch]))
+        self.log("val_AUCPR", self.val_m, on_step=False, on_epoch=True)
+
+    def configure_optimizers(self):
+        return torch.optim.SGD([self.w], lr=0.1)
+
+
+def _fit_scripted(tmp_path, train_scores, val_scores, max_gap=None, stop_after=None):
+    from torch.utils.data import DataLoader, TensorDataset
+
+    from deepnado.trainer import best_checkpoint_callback, report_best_checkpoint
+
+    config = _load_config()
+    config["start_filters"] = 4
+    if max_gap is not None:
+        config["max_train_val_gap"] = max_gap
+    if stop_after is not None:
+        config["stop_after_gap_epochs"] = stop_after
+    module = _ScriptedScores(validate_log_config(config), train_scores, val_scores)
+    checkpoint = best_checkpoint_callback(str(tmp_path))
+    loader = DataLoader(TensorDataset(torch.zeros(2, 1)), batch_size=1)
+    trainer = pl.Trainer(
+        accelerator="cpu",
+        devices=1,
+        max_epochs=len(val_scores),
+        logger=False,
+        callbacks=[checkpoint],
+        enable_progress_bar=False,
+        num_sanity_val_steps=0,
+    )
+    trainer.fit(module, train_dataloaders=loader, val_dataloaders=loader)
+    return module, checkpoint, report_best_checkpoint(module, checkpoint)
+
+
+def test_checkpoint_skips_epochs_over_gap_limit(tmp_path):
+    # Epoch 2 has the best val_AUCPR but a 0.08 gap, so epoch 3 (best within 0.05) must be kept.
+    val = [0.50, 0.60, 0.70, 0.65]
+    train = [0.50, 0.63, 0.78, 0.67]
+    module, checkpoint, best = _fit_scripted(tmp_path, train, val)
+    assert best["epoch"] == 3 and best["within_gap_limit"]
+    assert best["val_AUCPR"] == pytest.approx(0.65, abs=1e-6)
+    assert best["train_val_gap"] == pytest.approx(0.02, abs=1e-6)
+    assert "best-epoch03-val_AUCPR0.6500-gap0.020" in checkpoint.best_model_path
+    # The gap was computed from the same epoch's train and val scores, every epoch.
+    for epoch in range(4):
+        assert module.epoch_scores[epoch]["train_val_gap"] == pytest.approx(
+            train[epoch] - val[epoch], abs=1e-6
+        )
+
+
+def test_checkpoint_limit_is_configurable_and_falls_back(tmp_path):
+    val = [0.50, 0.60, 0.70, 0.65]
+    train = [0.50, 0.63, 0.78, 0.67]
+    _, _, best = _fit_scripted(tmp_path / "a", train, val, max_gap=0.1)
+    assert best["epoch"] == 2  # a looser limit lets the 0.08-gap epoch win
+    # No epoch within the limit: the best over-limit epoch is kept and flagged.
+    _, _, best = _fit_scripted(tmp_path / "b", [0.9, 0.9, 0.9], [0.5, 0.7, 0.6], stop_after=0)
+    assert best["epoch"] == 1 and not best["within_gap_limit"]
+
+
+def test_validate_rejects_bad_gap_limit():
+    config = _load_config()
+    for bad in (0, -0.1, 1.5, True, "0.05"):
+        with pytest.raises(AssertionError):
+            validate_log_config({**config, "max_train_val_gap": bad})
+    for bad in (-1, 1.5, True, "2"):
+        with pytest.raises(AssertionError):
+            validate_log_config({**config, "stop_after_gap_epochs": bad})
+
+
+def test_stops_early_after_consecutive_epochs_over_gap(tmp_path):
+    # Gaps: 0, 0.08 (over), 0.02, 0.08, 0.08 (second in a row -> stop after epoch 4 of 6).
+    val = [0.50, 0.55, 0.60, 0.62, 0.64, 0.66]
+    train = [0.50, 0.63, 0.62, 0.70, 0.72, 0.74]
+    module, _, best = _fit_scripted(tmp_path, train, val)
+    assert module.stopped_on_gap_epoch == 4
+    assert sorted(module.epoch_scores) == [0, 1, 2, 3, 4]  # epoch 5 never ran
+    assert best["epoch"] == 2  # best within the limit
+
+
+def test_early_stop_can_be_disabled(tmp_path):
+    val = [0.50, 0.55, 0.60]
+    train = [0.70, 0.75, 0.80]
+    module, _, best = _fit_scripted(tmp_path, train, val, stop_after=0)
+    assert module.stopped_on_gap_epoch is None and sorted(module.epoch_scores) == [0, 1, 2]
+    assert best["epoch"] == 2 and not best["within_gap_limit"]
