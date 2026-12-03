@@ -102,6 +102,16 @@ repeated radar scan looks like, which already happens in 0.8% of samples.
   real data. A repeated frame does.
 - **With the azimuth shift:** the shift is drawn once per sample and applied to all frames after
   frame dropout, so the copied frame is shifted the same way as the rest.
+- **It also neutralizes a small label link in the real repeats.** Measured on the full cache
+  (2026-12-03), real repeated scans are slightly more common in tornado samples than in nulls in
+  the train split (1.12% vs. 0.73%; most of it from train/2020, 4.9% vs. 0.9%), but not in the
+  test split (0.80% vs. 0.91%). By sample type: tornadoes 1.08%, random nulls 0.81%, warnings
+  0.66%. That is too weak and too rare to matter much (a repeat raises the training chance of
+  "tornado" from ~6.9% to ~10.3%, in 0.75% of samples) and it doesn't carry over to test. Still,
+  the model shouldn't learn "repeated frame → tornado" from radar scheduling. At
+  `frame_dropout: 0.1`, ~10% of training samples get an artificial repeat in every class, which
+  swamps the natural 0.75% and its tilt. Uneven rates across years don't matter: training pools
+  all years.
 
 ### Difference channels (early fusion only)
 

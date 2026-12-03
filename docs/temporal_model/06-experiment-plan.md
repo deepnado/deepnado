@@ -80,6 +80,11 @@ Then one combined run with the kept features (`t12_...`). Time: ~10–16 h.
    time. ~7 h.
 4. `scripts/compare_tornet.py` on every group: AUC, AUCPR, AUC-PD, best CSI, for all nulls, random
    nulls and warnings vs. confirmed tornadoes, next to the paper's 5-seed CNN.
+   **Repeated-scan check:** score the test samples with and without a repeated frame separately,
+   within each label (285 test samples have one). If the model reacts to repeats, scores differ
+   between the two groups at the same label, which would point to the small train-split link
+   between repeats and tornado labels described in
+   [hyperparameters](04-training-features-and-hyperparameters.md#frame-dropout).
 5. A PDF report in `docs/temporal_model/`, built like `scripts/baseline_report.py` (Welch's t-test
    p-values against v4 and the paper).
 6. **Prior-work check** right before writing: repeat the 2026-12-01 search and read the Lincoln
