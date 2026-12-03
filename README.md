@@ -250,5 +250,5 @@ run; see [Hardware](docs/hardware/test-rig.md#power).
 
 ## License
 
-AGPL-3.0. See [LICENSE](LICENSE). `src/deepnado/models/coordconv.py` is vendored from mit-ll/tornet
+AGPL-3.0-only. See [LICENSE](LICENSE); the package metadata declares it too. `src/deepnado/models/coordconv.py` is vendored from mit-ll/tornet
 and keeps its original notice.
