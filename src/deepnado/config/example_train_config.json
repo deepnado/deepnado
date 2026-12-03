@@ -9,7 +9,6 @@
     "weight_decay": 0.001,
     "lr_decay_steps":1386,
     "lr_decay_rate":0.958,
-    "l2_reg":1e-5,
     "wN":1.0,
     "w0":1.0,
     "w1":1.0,

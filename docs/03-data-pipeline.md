@@ -19,8 +19,10 @@ flowchart LR
 3. Optionally keep only the `fit` or `holdout` subset (below).
 4. Shuffle with a fixed seed (`random_state=1234`) and return absolute file paths.
 
-The shuffle is done once, when the file list is built, not per epoch. The `DataLoader` does not
-shuffle on top of it, so every epoch sees samples in the same order.
+This shuffle fixes the order of the validation and test sets. The training `DataLoader` is built
+with `shuffle=True`, so training samples are also reshuffled every epoch. Under multi-GPU training
+Lightning replaces its sampler with a `DistributedSampler` that keeps the shuffle, seeded from the
+config's `seed`.
 
 ### Held-out validation episodes
 
@@ -156,7 +158,10 @@ flowchart LR
     A["dict of numpy arrays"] --> B["numpy_to_torch"]
     B --> C["remove_time_dim<br/>[1,2,120,240] → [2,120,240]"]
     C --> D["add_coordinates<br/>+ coordinates [2,120,240]"]
-    D --> E["split_x_y<br/>(x = dict, y = label)"]
+    D --> AUG{"augment_az_shift<br/>> 0 and train?"}
+    AUG -- yes --> S["random_azimuth_shift<br/>rotate by ±N azimuth bins"]
+    AUG -- no --> E
+    S --> E["split_x_y<br/>(x = dict, y = label)"]
     E --> F{"weights<br/>configured?"}
     F -- train --> G["compute_sample_weight<br/>(x, y, w)"]
     F -- val/test --> H["(x, y)"]
@@ -167,6 +172,15 @@ flowchart LR
   storm looks different near and far from the radar: beams spread with distance, so features get
   coarser. A plain CNN cannot tell where in the patch it is looking, so position is supplied
   explicitly. See [CoordConv](04-model.md#coordconv).
+- **Augmentation (training only).** **Augmentation** means randomly altering training samples so
+  the model sees a slightly different version each time and can't memorize them. With
+  `augment_az_shift: N`, `random_azimuth_shift` shifts every radar variable and the range-folded
+  mask by the same random number of azimuth bins in [−N, N] (one bin is 0.5°), as if the storm sat
+  at a slightly different bearing from the radar. The bins shifted in from the edge become "no
+  data" (NaN, or 0 for the mask). This is a rotation about the radar, so radial velocity stays
+  valid and the storm keeps its direction of rotation. A mirror flip would reverse it, so the
+  pipeline never mirrors. The coordinates (`r`, `1/r`) don't depend on azimuth and stay put.
+  Validation and test samples are never shifted.
 - **Sample weights.** Training samples get a weight by type, which scales their share of the loss:
 
   | Sample type | Config key | Example value |

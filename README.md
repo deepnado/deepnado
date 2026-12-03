@@ -64,6 +64,7 @@ unit tests, but not for a real training run.
 
 ```
 deepnado [-h] [-v] [-d [DATAROOT]] [-l {critical,error,warn,warning,info,debug}] [-c CONFIG]
+         [-s SEED]
 ```
 
 | Flag | Description |
@@ -71,6 +72,7 @@ deepnado [-h] [-v] [-d [DATAROOT]] [-l {critical,error,warn,warning,info,debug}]
 | `-c, --config` | Path to a JSON training config. Training runs only when this flag is given. |
 | `-d, --dataroot` | Path to the TorNet data root. Overrides the value in `.dnrc`. |
 | `-l, --loglevel` | Log level (default `critical`, which hides almost all output). |
+| `-s, --seed` | Overrides the config's `seed` and appends `_seed<N>` to its `job_name`, so one config can be repeated with several seeds, each with its own MLflow run and checkpoint directory. |
 | `-v, --verbose` | Sets the log level to DEBUG. |
 
 ### Data root config (`.dnrc`)
@@ -90,11 +92,19 @@ See [`example_train_config.json`](src/deepnado/config/example_train_config.json)
 | Key | Meaning |
 | --- | --- |
 | `model` | `baseline` (the only option so far) |
-| `epochs`, `batch_size`, `nworkers` | Training-loop settings |
+| `epochs` | Optional, default 12. Passes over the training data. The full runs hold it at 12 (and `batch_size` at 32) while other settings vary. |
+| `batch_size`, `nworkers` | Training-loop settings. Training samples are reshuffled every epoch. |
 | `train_years`, `val_years` | Lists of years (2013–2022). The train data is read from the `train` split and the validation data from the `test` split. `val_years` isn't needed when `val_fraction` is set. |
 | `val_fraction` | Optional, default 0. When set (e.g. `0.1`), validation uses that fraction of storm episodes held out from the `train` split of `train_years` instead of the `test` split. |
 | `test_years` | Optional. After training, the best checkpoint is scored on the `test` split of these years and logged as `test_*` metrics. |
-| `learning_rate`, `weight_decay`, `lr_decay_steps`, `lr_decay_rate` | Adam settings plus a per-step exponential decay, `lr * lr_decay_rate ** (step / lr_decay_steps)` (the same as Keras `ExponentialDecay`) |
+| `learning_rate`, `weight_decay` | AdamW settings (decoupled weight decay) |
+| `lr_schedule` | Optional, default `exponential`: a per-step decay, `lr * lr_decay_rate ** (step / lr_decay_steps)` (the same as Keras `ExponentialDecay`), which needs `lr_decay_steps` and `lr_decay_rate`. `cosine` ramps the LR up linearly over `warmup_epochs` (optional, default 0), then lowers it along a half cosine to 0 at the last step. |
+| `dropout` | Optional, default 0.1. Dropout rate after each block of the model. |
+| `augment_az_shift` | Optional, default 0 (off). Training augmentation: shift each training sample by a random number of azimuth bins in [−N, N], as if rotating it about the radar. Validation and test are never shifted. |
+| `max_train_val_gap` | Optional, default 0.05. Overfitting limit: an epoch can only be kept as the best checkpoint if its `train_AUCPR` is at most this much above `val_AUCPR`. |
+| `stop_after_gap_epochs` | Optional, default 2. Stop training once the gap has been over `max_train_val_gap` this many epochs in a row; 0 never stops early. |
+| `start_filters` | Optional, default 48 (the TorNet paper's width, ~4.6 M parameters). Filters in the first block of the model; each later block doubles it. |
+| `seed` | Optional. Seeds Python, NumPy, torch, the data loader workers and the per-epoch shuffle, so a run can be repeated. cuDNN is still nondeterministic, so repeats are close, not identical. |
 | `loss` | `cce`, `hinge`, or `mae` |
 | `label_smooth` | Label smoothing for `cce` |
 | `head` | `maxpool` |
@@ -119,11 +129,20 @@ and worst cases with a `test_` prefix.
 
 ### Checkpoints and honest test scores
 
-Each run keeps two checkpoints under `<log_dir>/<job_name>/<mlflow run id>/checkpoints/`: the epoch with
-the best `val_AUCPR` (`best-epochNN-val_AUCPR0.xxxx.ckpt`) and the final epoch (`last.ckpt`, for
-resuming). AUCPR is used rather than AUC because tornadoes are only ~6% of samples. The best
-checkpoint's path and score are recorded in MLflow (`best_checkpoint` tag, `best_val_AUCPR`), and
-both checkpoints are uploaded to the run's artifacts when training ends (`mlflow_log_checkpoints`).
+Each run keeps two checkpoints under `<log_dir>/<job_name>/<mlflow run id>/checkpoints/`: the best
+epoch (`best-epochNN-val_AUCPR0.xxxx-gap0.xxx.ckpt`) and the final epoch (`last.ckpt`, for
+resuming). The best epoch is the one with the highest `val_AUCPR` among the epochs where the model
+isn't overfitting, that is, where `train_AUCPR` is at most `max_train_val_gap` (default 0.05) above
+`val_AUCPR`. If no epoch qualifies, the best over-limit epoch is kept and the run warns. AUCPR is
+used rather than AUC because tornadoes are only ~6% of samples. The gap is logged every epoch
+(`train_val_gap`), and MLflow records the chosen checkpoint (`best_checkpoint`, `best_epoch` and
+`gap_limit_met` tags, `best_val_AUCPR` and `best_train_val_gap` metrics). Both checkpoints are
+uploaded to the run's artifacts when training ends (`mlflow_log_checkpoints`).
+
+To save time, training stops early once the gap has been over the limit for
+`stop_after_gap_epochs` epochs in a row (default 2; 0 turns it off). The best within-limit
+checkpoint is still tested, and the stopping epoch is recorded in the `stopped_on_gap_epoch` tag.
+An early stop means the config needs more regularization.
 
 Picking the best epoch by a validation score makes that score optimistic, so it shouldn't be the
 number you report. For an unbiased estimate, validate on held-out training data and test on the
@@ -164,9 +183,12 @@ with an error that gives the command to build it.
 
 ```
 deepnado/
-├── config/                       # training configs used for test runs; new configs go here
-├── docs/                         # system design documents (start at docs/README.md)
-│   └── hardware/                 # training machines: test rig inventory, power caps
+├── config/                       # dev and smoke-test training configs
+│   └── versions/                 # full-run configs, one vN_<description>.json per run, and an index
+├── docs/                         # system design docs, latest results (start at docs/README.md)
+│   ├── baseline/                 # PDF report: the single-frame baseline vs. the TorNet paper
+│   ├── hardware/                 # training machines: test rig inventory, power caps
+│   └── references/               # papers the results are compared against (TorNet, AIES 2025)
 ├── logs/                         # local checkpoints (log_dir "./logs"); gitignored
 ├── src/deepnado/
 │   ├── deepnado.py               # CLI entry point (deepnado)
@@ -187,6 +209,8 @@ deepnado/
 ├── tests/unit/                   # pytest suite; sample data in tests/unit/resources
 ├── scripts/                      # developer scratch scripts (not packaged)
 │   ├── run_detached.sh           # run a long job detached, log to logs/runs/
+│   ├── compare_tornet.py         # score checkpoints with the TorNet paper's metrics and views
+│   ├── baseline_report.py        # multi-seed baseline vs. the paper, as a PDF
 │   └── gpu_telemetry.sh          # log GPU power/temp and system health to logs/telemetry/
 ├── pyproject.toml, setup.py, requirements.txt, VERSION.txt
 ├── CLAUDE.md                     # guidance for Claude Code
@@ -198,6 +222,7 @@ deepnado/
 ```bash
 pip install -e .[test]        # pytest, black, flake8, coverage, pre-commit
 pip install -e .[plotting]    # PyQt5 for interactive plots
+pip install -e .[report]      # reportlab, scipy for scripts/baseline_report.py
 pre-commit install            # run black + flake8 on every commit
 
 pytest                        # run the tests

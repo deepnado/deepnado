@@ -20,6 +20,10 @@ classifiers = [
 plotting = [
     "pyqt5"
 ]
+report = [
+    "reportlab",
+    "scipy"
+]
 test = [
     "black",
     "coverage",

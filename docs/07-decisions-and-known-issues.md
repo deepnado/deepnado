@@ -35,10 +35,48 @@ selections. The legacy test-split validation is still the default when `val_frac
 tornadoes precisely.
 **Decision:** Keep the epoch with the best `val_AUCPR`.
 
+### Enforce the overfitting limit in checkpoint selection
+**Context:** The project's limit is a train/validation AUCPR gap of at most 0.05, but selection
+used `val_AUCPR` alone. Validation kept creeping up late in a run while the gap grew, so the best
+epoch was the most overfit one: v4 picked epoch 30 (gap 0.066). Epoch 22 was within the limit, but
+it had been replaced as best by then and couldn't be tested.
+**Decision:** `LightningWrapper.on_train_epoch_end` logs the gap and a selection score that ranks
+over-limit epochs below every within-limit one (`max_train_val_gap`, default 0.05). Training stops
+after `stop_after_gap_epochs` over-limit epochs in a row (default 2). Both live in the module hook,
+because plain callbacks run before it at epoch end and `ModelCheckpoint` runs after it.
+**Consequence:** The tested checkpoint respects the limit whenever any epoch does. A run that keeps
+breaking the limit ends early instead of finishing a schedule that can't be used, which shortens
+the tune-and-retry loop. A stopped run's cosine schedule never reaches its low-LR tail.
+
 ### Decay the learning rate per step, Keras-style
 **Context:** An earlier `StepLR` was stepped per epoch with `step_size=lr_decay_steps` (1386), so the
 LR never decayed.
 **Decision:** `LambdaLR` stepped every optimizer step, matching Keras `ExponentialDecay`.
+
+### Cosine LR with warmup, and AdamW
+**Context:** The 15-epoch full run underfit. Its exponential schedule (tuned for one GPU) lowered
+the LR by only 30%, and validation AUCPR sat near 0.2 for the first 7 epochs.
+**Decision:** Add `lr_schedule: "cosine"` with `warmup_epochs`, sized from the run's real step count,
+and switch Adam to AdamW. The full-run config uses a 5× higher LR (5e-4) over 30 epochs.
+**Consequence:** The schedule fits any GPU count. Exponential stays the default, so older configs
+still run, though under AdamW their `weight_decay` now acts more weakly than before.
+
+### Regularize with azimuth-shift augmentation
+**Context:** The 30-epoch cosine run overfit: train AUCPR 0.79 vs. validation 0.60.
+**Decision:** Add `augment_az_shift`, which rotates each training sample about the radar by a random
+number of azimuth bins (never a mirror, which would reverse the storm's rotation), and make the
+dropout rate configurable (`dropout`). The full-run config uses ±16 bins, dropout 0.2, weight decay
+0.05 and 20 epochs.
+**Consequence:** The train/validation gap fell from 0.20 to 0.06, but test AUCPR fell from 0.577 to
+0.554 in single runs. Overfitting wasn't what limited the test score, so regularization strength
+should be chosen on validation and test scores, not on the gap alone. (These numbers are from the
+earlier 64-filter series, since removed from [Results](08-results-and-recommendations.md).)
+
+### Seed runs
+**Context:** Two unseeded runs of one config differed by 0.01 test AUCPR.
+**Decision:** An optional `seed` key calls `pl.seed_everything`, which also seeds the per-epoch
+shuffle. The repo's configs use 1234.
+**Consequence:** Repeat runs are close but not identical (cuDNN), so compare across several seeds.
 
 ### Log to MLflow only; drop TensorBoard
 **Context:** Both received the same numbers. The TensorBoard server on mnemosyne only reads files
@@ -72,12 +110,11 @@ a fix.
 
 | Issue | Where | Effect |
 | --- | --- | --- |
-| `start_filters` is ignored | `LightningWrapper.__init__` calls `TornadoLikelihood()` with no arguments | Configs set 48, but the model always uses 64 (~8.1 M params) |
-| `l2_reg` is ignored | not read anywhere | Only `weight_decay` regularizes |
 | `head` is validated but not used | `trainer.py` hard-codes global max pooling | Only `"maxpool"` exists, so harmless for now |
 | `hinge` and `mae` losses don't work from `train()` | `_compute_loss` rejects sample weights for non-`cce` losses, and `train()` always passes weights | Training fails at the first step. `hinge` would also need labels in {−1, 1}. |
 | `deepnado` without `-c` crashes | `DeepNadoEntry.run` reads `_training_config_path`, which is only set when `-c` is given | `AttributeError` instead of a usage message |
-| Same sample order every epoch | `query_catalog` shuffles once; the `DataLoader` has `shuffle=False` | Batches are identical each epoch, which can slightly hurt training |
 | Unused metric classes | `FromLogitsMetric`, `F1Score`, `ConfusionMatrixMetrics` in `trainer.py` | Dead code; torchmetrics' built-ins are used instead |
 | Subcommand scaffolding is a stub | `cli_parser.py` | No subcommands exist yet |
 | Only the last frame is used | `n_frames=1` throughout; the cache stores one frame | The temporal information in TorNet's 4 frames is unused |
+| No normalization layers | `TornadoLikelihood` (`models/baseline.py`) | Needs a modest learning rate; at 1e-4 training started slowly (val AUCPR ~0.2 for 7 epochs). A higher LR fixed the slow start |
+| Threshold metrics use a fixed 0.5 | precision/recall/F1 in `trainer.py` | Not a meaningful operating point at ~6% positives; no threshold is tuned on validation |

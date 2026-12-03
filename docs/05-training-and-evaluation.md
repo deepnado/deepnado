@@ -12,14 +12,17 @@ flowchart TB
     FWD --> LOSS["Loss<br/>mean(w × cross_entropy(logits, y))"]
     LOSS --> BWD["Backward pass<br/>gradients of loss w.r.t. every weight"]
     BWD --> SYNC["DDP: average gradients across GPUs"]
-    SYNC --> OPT["Adam step: update weights"]
-    OPT --> LR["LR scheduler step: decay learning rate"]
+    SYNC --> OPT["AdamW step: update weights"]
+    OPT --> LR["LR scheduler step: warm up or decay the learning rate"]
     LR --> MET["Update running train metrics"]
     MET --> NEXT
     NEXT -- no --> VAL["Validation pass<br/>(no gradients, no dropout, no weights)"]
     VAL --> LOG["Compute and log epoch metrics"]
-    LOG --> CK["Checkpoint if val_AUCPR improved; always save last.ckpt"]
-    CK --> MORE{"More epochs?"}
+    LOG --> GAP["gap = train_AUCPR − val_AUCPR"]
+    GAP --> CK["Checkpoint if val_AUCPR is the best so far<br/>among epochs with gap ≤ max_train_val_gap;<br/>always save last.ckpt"]
+    CK --> STOP{"Gap over the limit<br/>stop_after_gap_epochs<br/>epochs in a row?"}
+    STOP -- yes --> END
+    STOP -- no --> MORE{"More epochs?"}
     MORE -- yes --> START
     MORE -- no --> END(["fit() returns"])
 ```
@@ -50,29 +53,56 @@ stops with an error if weights are present, which they always are from `train()`
 ## Optimizer and learning-rate schedule
 
 **Adam** adapts the step size for each weight individually based on the history of its gradients.
-It is the standard default for CNNs.
+It is the standard default for CNNs. deepnado uses **AdamW**, the variant that applies weight decay
+directly to the weights. (Plain Adam adds weight decay to the gradient, where its per-weight step
+sizes rescale it, which weakens it unevenly.)
 
-- `learning_rate` sets the base step size (e.g. 1e-4).
-- `weight_decay` (e.g. 0.001) pulls weights slightly toward zero each step, a mild guard against
-  overfitting.
+- `learning_rate` sets the base step size (e.g. 5e-4).
+- `weight_decay` (e.g. 0.01) pulls weights slightly toward zero each step, a mild guard against
+  overfitting. AdamW multiplies it by the learning rate, so it is usually larger than an Adam value.
 
-The learning rate decays smoothly with every optimizer step:
+The learning rate changes with every optimizer step. `lr_schedule` picks how.
+
+**`cosine`** (used by the full-run config). For the first `warmup_epochs` the LR climbs in a straight
+line from near zero to `learning_rate`. This **warmup** keeps a high learning rate from knocking the
+untrained network off course in its first steps. After that the LR falls along a half cosine curve
+to zero at the last step, so the final epochs fine-tune with small steps. The run length comes from
+Lightning's `estimated_stepping_batches`, so the curve fits any number of GPUs or epochs.
+
+```mermaid
+xychart-beta
+    title "Cosine schedule: lr=5e-4, 1 warmup epoch, 30 epochs"
+    x-axis "epoch" [0, 1, 5, 10, 15, 20, 25, 30]
+    y-axis "LR (×1e-4)" 0 --> 5
+    line [0, 5, 4.77, 3.9, 2.64, 1.33, 0.36, 0]
+```
+
+**`exponential`** (the default, and the TorNet baseline's schedule):
 
 ```
 lr(step) = learning_rate × lr_decay_rate ^ (step / lr_decay_steps)
 ```
 
 With `lr_decay_rate=0.958` and `lr_decay_steps=1386`, the LR drops 4.2% every 1,386 steps. This is
-Keras's `ExponentialDecay(staircase=False)`, which the TorNet baseline used. Big steps early make
-fast progress; small steps later let the weights settle. The current LR is logged each epoch.
+Keras's `ExponentialDecay(staircase=False)`. On 6 GPUs an epoch is only ~811 steps, so over 15
+epochs it lowers the LR by just 30%.
 
 ```mermaid
 xychart-beta
-    title "Learning rate vs. step (lr=1e-4, rate=0.958, decay_steps=1386)"
+    title "Exponential schedule: lr=1e-4, rate=0.958, decay_steps=1386"
     x-axis "step (thousands)" [0, 5, 10, 15, 20, 25, 30]
     y-axis "LR (×1e-5)" 0 --> 10
     line [10, 8.57, 7.34, 6.29, 5.38, 4.61, 3.95]
 ```
+
+The current LR is logged each epoch.
+
+## Reproducibility
+
+With `seed` set, `train()` calls `pl.seed_everything(seed, workers=True)` before building anything.
+That fixes weight initialization, dropout masks, data loader workers and the per-epoch training
+shuffle. cuDNN still picks some nondeterministic GPU kernels, so two runs with one seed are close but
+not bit-identical. Judge a change by several seeds, not one run.
 
 ## Multi-GPU training
 
@@ -134,13 +164,35 @@ quality across all thresholds at once:
 `best_checkpoint_callback()` keeps two files in
 `<log_dir>/<job_name>/<mlflow run id>/checkpoints/`:
 
-- `best-epochNN-val_AUCPR0.xxxx.ckpt`: the epoch with the highest `val_AUCPR`.
+- `best-epochNN-val_AUCPR0.xxxx-gap0.xxx.ckpt`: the best epoch that isn't overfitting (below).
 - `last.ckpt`: the final epoch, for resuming.
 
-After training, the best path and score are recorded in MLflow (`best_checkpoint` tag,
-`best_val_AUCPR` metric), and both files (~97 MB each) are uploaded to the run's artifacts, so a
-model can be retrieved from MLflow without access to the training machine. Set
-`mlflow_log_checkpoints: false` to skip the upload.
+### The overfitting limit
+
+**Overfitting** means the model memorizes its training samples instead of learning patterns that
+carry over to new storms. Its sign is a growing **gap** between the training score and the
+validation score. At the end of every epoch, `LightningWrapper.on_train_epoch_end` computes
+`train_val_gap = train_AUCPR − val_AUCPR` and logs it.
+
+- **Checkpoint selection respects the limit.** The best checkpoint is the epoch with the highest
+  `val_AUCPR` among epochs whose gap is at most `max_train_val_gap` (default 0.05). Internally, an
+  over-limit epoch's score (`checkpoint_score`) is its `val_AUCPR` minus 1, so it ranks below every
+  epoch within the limit. If no epoch is within the limit, the best over-limit epoch is kept and
+  `train()` warns.
+- **Training stops early when the limit keeps being broken.** Once the gap has been over the limit
+  for `stop_after_gap_epochs` epochs in a row (default 2; 0 turns it off), training stops and the
+  best within-limit checkpoint is tested. This only saves time: an early stop is a signal to add
+  regularization (see [Results](08-results-and-recommendations.md)). Two in a row rather than one,
+  because the per-epoch gap wobbles by about ±0.01.
+
+With augmentation and dropout on, the gap is negative early in a run: training is scored on
+altered samples with dropout active, validation on clean ones.
+
+After training, MLflow records the chosen checkpoint (`best_checkpoint`, `best_epoch`,
+`gap_limit_met` and `stopped_on_gap_epoch` tags; `best_val_AUCPR` and `best_train_val_gap`
+metrics), and both files (~97 MB each) are uploaded to the run's artifacts, so a model can be
+retrieved from MLflow without access to the training machine. Set `mlflow_log_checkpoints: false`
+to skip the upload.
 
 ## Honest scores: validation vs. test
 
@@ -179,7 +231,8 @@ is named `job_name`.
 | --- | --- |
 | Every config value | Parameters |
 | Losses, metrics, learning rate | Metrics (per epoch; `train_loss_step` every 50 steps) |
-| Best checkpoint path and score | `best_checkpoint` tag, `best_val_AUCPR` metric |
+| Train/validation gap | `train_val_gap` and `checkpoint_score` metrics (per epoch) |
+| Best checkpoint | `best_checkpoint`, `best_epoch`, `gap_limit_met`, `stopped_on_gap_epoch` tags; `best_val_AUCPR`, `best_train_val_gap` metrics |
 | Charts and radar images | Images, one series per key, one image per epoch |
 | Best and last checkpoints | Artifacts |
 

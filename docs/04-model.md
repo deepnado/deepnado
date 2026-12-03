@@ -24,11 +24,11 @@ collapse into one linear operation.
 flowchart TB
     IN["Inputs<br/>6 variables × 2 tilts + 2 mask channels<br/>[B, 14, 120, 240]<br/>+ coordinates [B, 2, 120, 240]"]
     N["Normalize each variable to ~[0, 1]<br/>NaN → −3 (background flag)"]
-    B1["VggBlock 1: 2× CoordConv 3×3, 64 filters<br/>maxpool ↓2, dropout 0.1<br/>→ [B, 64, 60, 120]"]
-    B2["VggBlock 2: 2× CoordConv, 128 filters<br/>→ [B, 128, 30, 60]"]
-    B3["VggBlock 3: 3× CoordConv, 256 filters<br/>→ [B, 256, 15, 30]"]
-    B4["VggBlock 4: 3× CoordConv, 512 filters<br/>→ [B, 512, 8, 15]"]
-    H["Head: 1×1 conv 512→512, ReLU, 1×1 conv 512→256, ReLU"]
+    B1["VggBlock 1: 2× CoordConv 3×3, 48 filters<br/>maxpool ↓2, dropout 0.1<br/>→ [B, 48, 60, 120]"]
+    B2["VggBlock 2: 2× CoordConv, 96 filters<br/>→ [B, 96, 30, 60]"]
+    B3["VggBlock 3: 3× CoordConv, 192 filters<br/>→ [B, 192, 15, 30]"]
+    B4["VggBlock 4: 3× CoordConv, 384 filters<br/>→ [B, 384, 8, 15]"]
+    H["Head: 1×1 conv 384→512, ReLU, 1×1 conv 512→256, ReLU"]
     O["conv_out: 1×1 conv 256→1<br/>likelihood map [B, 1, 8, 15]"]
     MP["Global max pool → z  [B]"]
     P["Logits [−z, z] → softmax → P(tornado)"]
@@ -37,7 +37,10 @@ flowchart TB
     O -->|"in LightningWrapper"| MP --> P
 ```
 
-The network has about 8.1 million trainable parameters (at the default `start_filters=64`).
+The network has about 4.7 million trainable parameters at the default `start_filters=48`, the
+TorNet paper's width, which the block widths above assume. The config's `start_filters` sets the
+first block's width, and each later block doubles it. 64 (about 8.1 million parameters) was tried
+in earlier runs; 48 is the project's standard.
 
 ## Input preparation
 
@@ -85,8 +88,9 @@ then a 2× downsample, with the filter count doubling at each stage (64 → 128 
 1. runs 2 or 3 `CoordConv2D` layers with "same" padding (output size = input size);
 2. max-pools features and coordinates by 2 with TensorFlow-style "same" padding
    (`maxpool2d_same`), so odd sizes round up (15 → 8);
-3. applies **dropout** (p = 0.1) in training: randomly zeroes 10% of activations each step, so the
-   network can't rely on any one feature, which reduces overfitting.
+3. applies **dropout** in training: randomly zeroes a fraction of activations each step (the config's
+   `dropout`, default 0.1, so 10%), so the network can't rely on any one feature, which reduces
+   overfitting.
 
 ## From likelihood map to a decision
 
