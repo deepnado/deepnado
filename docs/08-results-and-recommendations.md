@@ -142,7 +142,7 @@ evenly spaced and cover the same length of time; if they aren't, the model sees 
 per channel from sample to sample. Each file stores the frame times in its `time` variable
 (seconds since 1970) and a per-frame tornado label in `frame_labels`.
 
-Checked on 2026-12-02:
+Checked on 2026-12-02 (also in [Data pipeline](03-data-pipeline.md#the-four-time-frames)):
 
 - **Stored times are uniform.** All 203,133 files (train and test, 2013–2022) have exactly 4
   frames, stamped exactly 300 s (5 min) apart, so every sample spans 15 minutes. There are no

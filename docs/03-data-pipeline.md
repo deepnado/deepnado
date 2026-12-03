@@ -80,6 +80,38 @@ flowchart LR
 
 Only the last of the four time frames is read (`n_frames=1`).
 
+### The four time frames
+
+Each file holds 4 frames: radar snapshots of the same storm at 4 times. Their times are in the
+`time` variable (Unix seconds), and `frame_labels` gives each frame its own 0/1 tornado label
+(1 = a confirmed tornado within 3 minutes of that frame). The training `label` is the last
+frame's. A scan of every file on 2026-12-02 found:
+
+- **Uniform spacing.** All 203,133 files (train and test, 2013–2022) have exactly 4 frames
+  stamped exactly 300 s (5 min) apart, so every sample spans 15 minutes. There were no exceptions.
+- **The stamps are requested times, not scan times.** TorNet fills each frame with the radar sweep
+  nearest *before* its stamp, and a radar repeats its scan roughly every 4–10 minutes depending on
+  its scan mode. So a frame's data can be anything from a moment to several minutes older than its
+  stamp. The files don't record the actual scan times, so this jitter can't be measured.
+- **A few samples repeat a scan.** In a random 3,000 samples, 19 (0.6%) had two frames with
+  identical reflectivity and velocity: the radar hadn't finished a new scan within 5 minutes.
+- **How the per-frame labels fall:**
+
+  | Frames 1–4 | Samples | Share |
+  | --- | --- | --- |
+  | 0 0 0 0 (never tornadic) | 189,276 | 93.2% |
+  | 0 0 0 1 | 6,201 | 3.1% |
+  | 0 0 1 1 | 4,388 | 2.2% |
+  | 0 1 1 1 | 1,709 | 0.8% |
+  | 1 1 1 1 | 1,559 | 0.8% |
+
+  About 12,300 samples turn tornadic part-way through, so their earlier frames show the storm
+  before the tornado.
+
+For a multi-frame model this means the frames can be stacked as channels with a fixed 5-minute
+step. A repeated frame reads as "no change" and is rare enough to leave in. See
+[Results and recommendations](08-results-and-recommendations.md#3-use-the-temporal-data).
+
 Two implementation notes:
 
 - The reader uses `netCDF4` directly. An earlier version used `xarray`, which was ~2.6× slower per
