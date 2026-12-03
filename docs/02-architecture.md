@@ -147,10 +147,12 @@ sequenceDiagram
         end
         PL->>Log: epoch metrics (train_*, val_*, lr)
         PL->>Log: MlflowVisuals: charts and radar images (step = epoch)
-        PL->>PL: save best-val_AUCPR checkpoint and last.ckpt
+        PL->>LW: on_train_epoch_end: gap = train_AUCPR − val_AUCPR
+        PL->>PL: save best checkpoint within the gap limit, and last.ckpt
+        PL->>PL: stop early if the gap is over the limit N epochs in a row
     end
     PL->>Log: upload best and last checkpoints
-    Tr->>Log: best_checkpoint tag, best_val_AUCPR
+    Tr->>Log: best checkpoint, epoch, gap, gap_limit_met
     opt test_years set
         Tr->>PL: test(ckpt_path="best")
         PL->>Log: test_* metrics, test_* charts and images

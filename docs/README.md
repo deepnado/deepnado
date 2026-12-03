@@ -19,7 +19,8 @@ inline.
 | 5 | [Training and evaluation](05-training-and-evaluation.md) | Loss, optimizer, learning-rate schedule, multi-GPU training, metrics, checkpoints, honest test scores |
 | 6 | [Operations](06-operations.md) | Configuration reference, running jobs, outputs, troubleshooting |
 | 7 | [Design decisions and known issues](07-decisions-and-known-issues.md) | Why things are the way they are, and what is currently wrong or unfinished |
-| 8 | [Results and recommendations](08-results-and-recommendations.md) | Scores and learning curves from the latest full run, and what to change next |
+| 8 | [Results and recommendations](08-results-and-recommendations.md) | Scores and learning curves from the latest full runs, comparison with the TorNet paper, and what to change next |
+| — | [Baseline report](baseline/README.md) | PDF: the single-frame model (v4, 5 seeds) against the TorNet paper's CNN, built by `scripts/baseline_report.py` |
 | — | [Hardware](hardware/README.md) | The machines training runs on: the [test rig](hardware/test-rig.md)'s inventory, GPU power caps, thermals and memory limits |
 
 ## The system in one picture

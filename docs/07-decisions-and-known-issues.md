@@ -35,6 +35,19 @@ selections. The legacy test-split validation is still the default when `val_frac
 tornadoes precisely.
 **Decision:** Keep the epoch with the best `val_AUCPR`.
 
+### Enforce the overfitting limit in checkpoint selection
+**Context:** The project's limit is a train/validation AUCPR gap of at most 0.05, but selection
+used `val_AUCPR` alone. Validation kept creeping up late in a run while the gap grew, so the best
+epoch was the most overfit one: v4 picked epoch 30 (gap 0.066). Epoch 22 was within the limit, but
+it had been replaced as best by then and couldn't be tested.
+**Decision:** `LightningWrapper.on_train_epoch_end` logs the gap and a selection score that ranks
+over-limit epochs below every within-limit one (`max_train_val_gap`, default 0.05). Training stops
+after `stop_after_gap_epochs` over-limit epochs in a row (default 2). Both live in the module hook,
+because plain callbacks run before it at epoch end and `ModelCheckpoint` runs after it.
+**Consequence:** The tested checkpoint respects the limit whenever any epoch does. A run that keeps
+breaking the limit ends early instead of finishing a schedule that can't be used, which shortens
+the tune-and-retry loop. A stopped run's cosine schedule never reaches its low-LR tail.
+
 ### Decay the learning rate per step, Keras-style
 **Context:** An earlier `StepLR` was stepped per epoch with `step_size=lr_decay_steps` (1386), so the
 LR never decayed.
@@ -56,8 +69,8 @@ dropout rate configurable (`dropout`). The full-run config uses ±16 bins, dropo
 0.05 and 20 epochs.
 **Consequence:** The train/validation gap fell from 0.20 to 0.06, but test AUCPR fell from 0.577 to
 0.554 in single runs. Overfitting wasn't what limited the test score, so regularization strength
-should be chosen on validation and test scores, not on the gap alone. See
-[Results](08-results-and-recommendations.md).
+should be chosen on validation and test scores, not on the gap alone. (These numbers are from the
+earlier 64-filter series, since removed from [Results](08-results-and-recommendations.md).)
 
 ### Seed runs
 **Context:** Two unseeded runs of one config differed by 0.01 test AUCPR.

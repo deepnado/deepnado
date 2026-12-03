@@ -83,6 +83,14 @@ class CliArgParser(object):
             type=str,
             help="Specify path to training configuration",
         )
+        parser.add_argument(
+            "-s",
+            "--seed",
+            default=None,
+            type=int,
+            help="Override the config's seed, and append _seed<N> to its job_name\n"
+            "(for repeating one config with several seeds)",
+        )
 
     def _sort_args(self):
         """
