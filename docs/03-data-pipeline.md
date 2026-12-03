@@ -96,7 +96,9 @@ frame's. A scan of every file on 2026-12-02 found:
 - **A few samples repeat a scan.** 1,577 of all 203,133 samples (0.8%) have two consecutive
   frames with identical reflectivity and velocity: the radar hadn't finished a new scan within 5
   minutes. (Full count from the 4-frame cache check on 2026-12-03; an earlier estimate from 3,000
-  random samples gave 0.6%.) It varies by year, from 0.1% (test/2017) to 3.2% (test/2020).
+  random samples gave 0.6%.) It varies by year, from 0.1% (test/2017) to 3.2% (test/2020), and is
+  barely linked to the label: train 1.12% of tornado samples vs. 0.73% of nulls, test 0.80% vs.
+  0.91%. See [frame dropout](temporal_model/04-training-features-and-hyperparameters.md#frame-dropout).
 - **How the per-frame labels fall:**
 
   | Frames 1–4 | Samples | Share |
