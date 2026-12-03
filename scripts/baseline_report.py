@@ -7,7 +7,7 @@ PREFIX.json and PREFIX.npz), and the MLflow server named in the config (training
 tags of each seed's run, found from the run id in its checkpoint path). The PDF is self-contained:
 it copies the numbers in and never links or cites MLflow runs.
 
-    python scripts/compare_tornet.py -d /opt/tornet_data --cache-dir /home/reedjo/tornet_cache \\
+    python scripts/compare_tornet.py -d /opt/tornet_data --cache-dir /opt/tornet_cache \\
         --out logs/compare/v4_seeds v4='logs/v4_dropout0.1_seed*/*/checkpoints/best-*.ckpt'
     python scripts/baseline_report.py -c config/versions/v4_dropout0.1.json \\
         --compare logs/compare/v4_seeds --group v4 -o docs/baseline/baseline-report.pdf
@@ -800,7 +800,7 @@ def build(args):
         f"    deepnado -v -c {args.config} -s $s\n"
         "done\n"
         "python scripts/compare_tornet.py -d /opt/tornet_data \\\n"
-        "    --cache-dir /home/reedjo/tornet_cache --out <prefix> \\\n"
+        "    --cache-dir /opt/tornet_cache --out <prefix> \\\n"
         f"    {args.group}='logs/{job}_seed*/*/checkpoints/best-*.ckpt'\n"
         f"python scripts/baseline_report.py -c {args.config} \\\n"
         f"    --compare <prefix> --group {args.group} -o {out_rel}"

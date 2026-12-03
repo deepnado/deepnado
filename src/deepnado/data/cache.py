@@ -47,6 +47,8 @@ META_KEYS = [
     "tornado_end_time",
 ]
 VARIABLES = list(constants.ALL_VARIABLES)
+N_FRAMES = 4  # frames per TorNet sample; the cache keeps the last in radar.npy, the rest in *_prev
+PARTIAL = ".partial"
 
 
 def _year_dir(cache_dir: str, split: str, year: int) -> str:
@@ -92,6 +94,92 @@ def _convert_one(args):
         radar[i, vi] = d[v][0].astype(RADAR_DTYPE)
     _worker_state["mask"][i] = d["range_folded_mask"][0].astype(np.uint8)
     return i, {k: d[k] for k in META_KEYS}
+
+
+def _init_prev_worker(out_dir: str, data_root: str):
+    _worker_state["radar_prev"] = np.load(
+        os.path.join(out_dir, "radar_prev.npy" + PARTIAL), mmap_mode="r+"
+    )
+    _worker_state["mask_prev"] = np.load(
+        os.path.join(out_dir, "mask_prev.npy" + PARTIAL), mmap_mode="r+"
+    )
+    _worker_state["data_root"] = data_root
+    _worker_state["reader"] = TornadoDataset([])
+
+
+def _convert_prev_one(args):
+    """Write frames 1..N_FRAMES-1 of one sample; return its per-frame labels and times."""
+    i, rel = args
+    d = _worker_state["reader"]._read_file(
+        os.path.join(_worker_state["data_root"], rel), n_frames=N_FRAMES, tilt_last=False
+    )
+    if d[VARIABLES[0]].shape[0] != N_FRAMES:
+        raise ValueError(f"{rel} has {d[VARIABLES[0]].shape[0]} frames, expected {N_FRAMES}")
+    radar = _worker_state["radar_prev"]
+    for vi, v in enumerate(VARIABLES):
+        radar[i, :, vi] = d[v][:-1].astype(RADAR_DTYPE)
+    _worker_state["mask_prev"][i] = d["range_folded_mask"][:-1].astype(np.uint8)
+    return i, d["label"].astype(np.uint8), d["time"].astype(np.int64)
+
+
+def build_prev_year(data_root: str, cache_dir: str, split: str, year: int, workers: int = 8) -> str:
+    """
+    Add the earlier frames (1..N_FRAMES-1) to an existing, complete last-frame cache year
+    directory, without touching its files. Writes, in the same row order as radar.npy:
+        radar_prev.npy  [N, N_FRAMES-1, n_vars, tilt, az, rng] float16
+        mask_prev.npy   [N, N_FRAMES-1, tilt, az, rng]         uint8
+        meta_prev.npz   frame_labels [N, N_FRAMES] and frame_times [N, N_FRAMES] (all frames),
+                        plus the filenames (checked against meta.npz)
+        PREV_COMPLETE   marker written last; skipped if already present
+    """
+    out_dir = _year_dir(cache_dir, split, year)
+    if os.path.exists(os.path.join(out_dir, "PREV_COMPLETE")):
+        logger.info(f"{out_dir} earlier frames already complete, skipping")
+        return out_dir
+    if not os.path.exists(os.path.join(out_dir, "COMPLETE")):
+        raise FileNotFoundError(
+            f"No complete last-frame cache at {out_dir}. Build it first: deepnado-cache -d "
+            f"{data_root} -o {cache_dir} --split {split} --years {year}"
+        )
+    with np.load(os.path.join(out_dir, "meta.npz")) as z:
+        files = [str(f) for f in z["filenames"]]
+        n_vars = len(z["variables"])
+    radar_shape = np.load(os.path.join(out_dir, "radar.npy"), mmap_mode="r").shape
+    img_shape = radar_shape[2:]  # (tilt, az, rng)
+    n_prev = N_FRAMES - 1
+
+    for name, dtype, shape in [
+        ("radar_prev.npy", RADAR_DTYPE, (len(files), n_prev, n_vars) + img_shape),
+        ("mask_prev.npy", np.uint8, (len(files), n_prev) + img_shape),
+    ]:
+        np.lib.format.open_memmap(
+            os.path.join(out_dir, name + PARTIAL), mode="w+", dtype=dtype, shape=shape
+        ).flush()
+
+    labels = np.zeros((len(files), N_FRAMES), dtype=np.uint8)
+    times = np.zeros((len(files), N_FRAMES), dtype=np.int64)
+    with Pool(workers, initializer=_init_prev_worker, initargs=(out_dir, data_root)) as pool:
+        for n, (i, lab, t) in enumerate(
+            pool.imap_unordered(_convert_prev_one, enumerate(files), chunksize=16), start=1
+        ):
+            labels[i], times[i] = lab, t
+            if n % 2000 == 0 or n == len(files):
+                logger.info(f"{split}/{year} earlier frames: {n}/{len(files)}")
+
+    np.savez(
+        os.path.join(out_dir, "meta_prev.npz" + PARTIAL),
+        filenames=np.array(files),
+        frame_labels=labels,
+        frame_times=times,
+    )
+    for name in ["radar_prev.npy", "mask_prev.npy", "meta_prev.npz"]:
+        src = os.path.join(out_dir, name + PARTIAL)
+        if name.endswith(".npz"):
+            src += ".npz"  # np.savez appends .npz to a name that doesn't end in it
+        os.replace(src, os.path.join(out_dir, name))
+    with open(os.path.join(out_dir, "PREV_COMPLETE"), "w") as f:
+        f.write(f"{len(files)} {N_FRAMES}\n")
+    return out_dir
 
 
 def build_year(data_root: str, cache_dir: str, split: str, year: int, workers: int = 8) -> str:
@@ -246,11 +334,21 @@ def main():
     parser.add_argument("--split", choices=["train", "test"], nargs="+", default=["train", "test"])
     parser.add_argument("--years", type=int, nargs="+", default=list(range(2013, 2023)))
     parser.add_argument("-j", "--workers", type=int, default=os.cpu_count())
+    parser.add_argument(
+        "--frames",
+        type=int,
+        choices=[1, N_FRAMES],
+        default=1,
+        help=f"1: last frame only (default). {N_FRAMES}: also add the earlier frames "
+        "(radar_prev.npy etc.) beside it, building the last frame first if missing.",
+    )
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
     for split in args.split:
         for year in args.years:
             build_year(args.dataroot, args.cache_dir, split, year, workers=args.workers)
+            if args.frames == N_FRAMES:
+                build_prev_year(args.dataroot, args.cache_dir, split, year, workers=args.workers)
 
 
 if __name__ == "__main__":

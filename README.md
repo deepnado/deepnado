@@ -179,6 +179,11 @@ complete are skipped. Use `-j` to set the number
 of worker processes (the default is the CPU count). If a requested year isn't cached, training stops
 with an error that gives the command to build it.
 
+`--frames 4` also stores the three earlier frames of each sample beside the last one
+(`radar_prev.npy`, `mask_prev.npy`, `meta_prev.npz`, `PREV_COMPLETE`), for the planned temporal
+model. That takes 3× the space of the last frame (~426 GB more for all years); the last-frame files
+are left as they are. Training doesn't read them yet.
+
 ## Repository layout
 
 ```

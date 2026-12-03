@@ -2,8 +2,8 @@
 
 Can the [test rig](../hardware/test-rig.md) (i7-7700K, 64 GB RAM, 4 × GTX 1080 + 2 × GTX 1070 on
 PCIe x1 risers, 1 TB NVMe, 1 GbE) train the temporal model **without buying anything**? Short
-answer: yes, with three no-cost changes: move the download tarballs to the MinIO server to free
-disk, do the input preprocessing on the GPUs, and use gradient accumulation for the heavier arms.
+answer: yes, with three no-cost changes: free disk by removing the redundant download tarballs
+(done 2026-12-03), do the input preprocessing on the GPUs, and use gradient accumulation for the heavier arms.
 Expect early fusion to take about as long as v4 and the other arms 2–2.5× as long.
 
 Measured 2026-12-03 unless marked as an estimate.
@@ -121,24 +121,30 @@ every epoch is a cold read from disk; today's 142 GB cache doesn't fit either, s
 
 | | Size |
 | --- | --- |
-| Disk | 915 GB, 370 GB free (2026-12-03) |
+| Disk | 915 GB, **511 GB free** (2026-12-03, after step 1) |
 | Existing cache, frame 4 only | 142 GB |
 | Extracted TorNet (`/opt/tornet_data`) | 153 GB, needed to build caches |
-| Original download tarballs (`/home/reedjo/data/TorNet_Data`) | 142 GB, a redundant copy of the above |
+| Original download tarballs | Removed (were 142 GB) |
 
-**Step 1: delete the local tarballs.** A copy already exists on another machine (mnemosyne
-doesn't have the space for them). Before deleting, compare `sha256sum tornet_*.tar.gz catalog.csv`
-on both machines, since the other copy becomes the only one. TorNet can also be re-downloaded
-publicly. Free space rises to
-~512 GB.
+**Step 1 (done 2026-12-03): removed the local tarballs.** They were a redundant copy of the
+extracted data; a copy is kept on another machine (mnemosyne doesn't have the space for them),
+and TorNet can also be re-downloaded publicly. Free space went from 370 GB to 511 GB.
 
 **Step 2: add frames 1–3 beside the existing cache** (the existing frame-4 files stay as they are):
 
 | Option | Extra space | Free after | Notes |
 | --- | --- | --- | --- |
-| float16 (recommended) | 426 GB | ~86 GB | Exact copy of the data; same precision as the baseline's frame |
-| uint8 (quantized) | 213 GB | ~300 GB | Frame 4 stays exact; frames 1–3 rounded to 256 levels per variable. Fallback if space gets tight |
-| 2 frames only (frame 3) | 142 GB | ~230 GB without step 1 | Enough for Phase 1, before the tarballs move |
+| float16 (recommended) | 426 GB | ~85 GB | Exact copy of the data; same precision as the baseline's frame |
+| uint8 (quantized) | 213 GB | ~298 GB | Frame 4 stays exact; frames 1–3 rounded to 256 levels per variable. Fallback if space gets tight |
+| 2 frames only (frame 3) | 142 GB | ~369 GB | Enough for Phase 1; build it first |
+
+**Keep the `.nc` files.** Once all four frames are cached, training reads only `catalog.csv` from
+`/opt/tornet_data`, so deleting the `.nc` files would free another 153 GB. They stay (decided
+2026-12-03) because they hold fields the cache leaves out (radar site and location, Nyquist
+velocity, elevation angles, storm IDs) and are needed to rebuild the cache, which recovery from the
+off-machine tarball copy would make slow. (Precision is not a reason: float16 storage reproduces
+every TorNet radar value exactly, checked on 40 samples, all frames and variables.) If space runs short, try uint8 frames 1–3 first; delete
+the `.nc` files only after that, and keep `catalog.csv` either way.
 
 **Checkpoints are not the space problem.** Each run keeps two (~97 MB each) under `logs/`, and
 `train()` also uploads both to MLflow (MinIO) when it ends, so the local copies are spares. The
@@ -285,7 +291,7 @@ Then update the tables on this page with measured numbers and the dates they wer
 | CPU | Likely bottleneck at 4 frames | `gpu_preprocess` |
 | PCIe x1 | Too slow for float32 4-frame batches | `gpu_preprocess` (float16 transfer) |
 | Disk speed | Enough (3.0 GB/s vs. ~1.3 GB/s needed) | None |
-| Disk space | Short by ~56 GB for float16 frames | Delete the local tarballs (copy kept on another machine) |
+| Disk space | Enough for float16 frames since the tarballs were removed (~85 GB left) | Clean up checkpoints between runs |
 | Network (MinIO) | Too slow to train from | Archive only |
 | Cloud (AWS S3) | Too slow and too costly to train from (~$500 of egress per run) | Optional off-site archive, ~$3/year |
 | RAM / swap | Enough; swap churn already present | `vm.swappiness=10` |

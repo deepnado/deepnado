@@ -2,14 +2,14 @@
 Score deepnado checkpoints on the TorNet test split with the metrics of the TorNet paper
 (Veillette et al. 2025, AIES 4(1), e240006, Table 2), so the numbers can be compared directly.
 
-    python scripts/compare_tornet.py -d /opt/tornet_data --cache-dir /home/reedjo/tornet_cache \
+    python scripts/compare_tornet.py -d /opt/tornet_data --cache-dir /opt/tornet_cache \
         v2=logs/.../best-epoch20-val_AUCPR0.6151.ckpt v3=logs/.../best-epoch18-....ckpt
 
 Several seeds of one config: give them one NAME, either repeated or with a glob (quote it so the
 shell doesn't expand it). Each checkpoint is scored on its own (NAME#1, NAME#2, ...), then the
 group is summarized as mean ± sample standard deviation, next to the paper's 5-seed CNN result:
 
-    python scripts/compare_tornet.py -d /opt/tornet_data --cache-dir /home/reedjo/tornet_cache \
+    python scripts/compare_tornet.py -d /opt/tornet_data --cache-dir /opt/tornet_cache \
         base='logs/full_..._seed*/*/checkpoints/best-*.ckpt'
 
 Metrics, per the paper's section 3c:

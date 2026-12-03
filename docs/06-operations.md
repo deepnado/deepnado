@@ -51,8 +51,10 @@ flowchart TB
 
 ```bash
 # Build the cache (skips years that are already complete; -j sets worker count)
-deepnado-cache -d /opt/tornet_data -o ~/tornet_cache --split train --years 2016 2017 2018 2019 2020
-deepnado-cache -d /opt/tornet_data -o ~/tornet_cache --split test  --years 2021 2022
+deepnado-cache -d /opt/tornet_data -o /opt/tornet_cache --split train --years 2016 2017 2018 2019 2020
+deepnado-cache -d /opt/tornet_data -o /opt/tornet_cache --split test  --years 2021 2022
+# Also add frames 1-3 for the temporal model (builds the last frame first if missing)
+deepnado-cache -d /opt/tornet_data -o /opt/tornet_cache --frames 4
 
 # Train (run from the repo root so .dnrc and the relative log_dir resolve)
 deepnado -v -c config/e2e_config.json
@@ -82,7 +84,7 @@ checkpoint directory:
 
 ```bash
 scripts/run_detached.sh seeds bash -c 'for s in 1 2 3 4 5; do deepnado -v -c config/versions/vN_<description>.json -s $s; done'
-python scripts/compare_tornet.py -d /opt/tornet_data --cache-dir /home/reedjo/tornet_cache \
+python scripts/compare_tornet.py -d /opt/tornet_data --cache-dir /opt/tornet_cache \
     --out logs/compare/seeds base='logs/<job_name>_seed*/*/checkpoints/best-*.ckpt'
 ```
 

@@ -70,7 +70,7 @@ flowchart TB
         CLI["deepnado CLI"]
         CACHECLI["deepnado-cache CLI"]
         DATA[("/opt/tornet_data<br/>TorNet .nc files, catalog.csv")]
-        CACHE[("~/tornet_cache<br/>uncompressed sample cache")]
+        CACHE[("/opt/tornet_cache<br/>uncompressed sample cache")]
         LOGS[("./logs<br/>checkpoints")]
     end
     subgraph Mnemosyne["mnemosyne (network)"]

@@ -19,6 +19,7 @@ black . --config=pyproject.toml             # format (line length 100)
 flake8 . --config=.flake8                   # lint (max line 110; tests/ and venv/ excluded)
 deepnado -v -c src/deepnado/config/example_train_config.json -d /path/to/tornet_data
 deepnado-cache -d /path/to/tornet_data -o /path/to/cache --split train --years 2020   # build sample cache
+deepnado-cache -d /path/to/tornet_data -o /path/to/cache --frames 4   # also frames 1-3 (temporal)
 ```
 
 ## Training configs (`config/`)
@@ -44,7 +45,11 @@ this machine. Use them for test runs, and put every new config there too (not in
 
 All of them use the MLflow server in their `mlflow_tracking_uri` (with artifacts in the MinIO store
 at `mlflow_s3_endpoint_url`) and the sample cache at
-`/home/reedjo/tornet_cache` (train and test, all years 2013–2022, are built). A config that uses other
+`/opt/tornet_cache` (train and test, all years 2013–2022, are built; owner `reedjo`, group
+`homegroup`, like `/opt/tornet_data`). It moved there from the home directory on 2026-12-03, and
+every config (including `config/versions/`, a recorded path-only exception) now names
+`/opt/tornet_cache`. A symlink at the old location remains for old commands and MLflow params
+that still show that path. A config that uses other
 years needs those years cached first (`deepnado-cache`, see Commands). Run from the repo root so
 `.dnrc` supplies the data root, or pass `-d /opt/tornet_data`:
 `deepnado -v -c config/e2e_config.json`. They all set `log_dir` to `./logs`, so checkpoints land
@@ -66,7 +71,9 @@ uploaded to MLflow). `config/` is version controlled; `logs/` is gitignored.
   checks it against the old xarray reader (`tests/unit/xarray_reference.py`). `cache.py` builds
   (`deepnado-cache`, entry point `deepnado.data.cache:main`) and reads (`CachedTornadoDataset`) an
   uncompressed float16 memmap cache of the last frame of each sample, one
-  `<cache_dir>/<split>/<year>/` directory each; it returns the same dict as `TornadoDataset`. `loader.TornadoDataLoader.get_dataloader` chains the transforms
+  `<cache_dir>/<split>/<year>/` directory each (`--frames 4` / `build_prev_year` also writes frames
+  1–3 beside it as `radar_prev.npy`, `mask_prev.npy`, `meta_prev.npz` and `PREV_COMPLETE`, without
+  touching the last-frame files; nothing reads them yet); it returns the same dict as `TornadoDataset`. `loader.TornadoDataLoader.get_dataloader` chains the transforms
   numpy→torch → drop the time dimension → add coordinates (r, 1/r) → optional azimuth-shift augmentation → split into (x, y) → optional
   sample weights, then wraps everything in a torch `DataLoader` (persistent workers, pinned memory).
   Passing `cache_dir` swaps in `CachedTornadoDataset`. Transforms that take arguments are
@@ -112,6 +119,8 @@ uploaded to MLflow). `config/` is version controlled; `logs/` is gitignored.
   nulls / random / warnings vs. confirmed) to compare with the paper's Table 2. Checkpoints given
   one NAME (repeated, or `NAME='<glob>'`) form a group, summarized as mean ± sample std next to the
   paper's 5-seed CNN numbers (`PAPER_CNN`); `--out` also records each checkpoint's path.
+  `verify_cache.py` checks a 4-frame cache against its metadata and the `.nc`
+  files (run it after `deepnado-cache --frames 4`; the full check on 2026-12-03 found no problems).
   `baseline_report.py` (needs the `report` extra) turns a seed group's compare output plus the
   seeds' MLflow histories into a self-contained PDF (no MLflow links or server settings in it):
   setup, differences from the paper, the version history from `config/versions/README.md`, the
@@ -173,11 +182,11 @@ uploaded to MLflow). `config/` is version controlled; `logs/` is gitignored.
   `cache_dir` for real runs. Cache year directories are keyed by the catalog's `start_time` year
   (the same year `query_catalog` selects on), not the year in the file's path: 2 samples start on
   2021-12-31 but live in `train/2022/`, and `CachedTornadoDataset` looks them up in `train/2021`.
-  The cache holds only the last frame (`n_frames=1`), indexes samples by
+  Training reads only the last frame (`n_frames=1`); the cache indexes samples by
   their path relative to the data root, and doesn't track changes to the reader: rebuild it (delete
   the year directory) if `_read_file` changes what it returns. A year directory without its
   `COMPLETE` marker counts as missing.
-- Clean up between runs: disk space is tight (the 4-frame temporal cache leaves ~86 GB free on the
+- Clean up between runs: disk space is tight (the 4-frame temporal cache leaves ~85 GB free on the
   1 TB drive). After a run's MLflow upload and test pass finish, delete its local
   `logs/<job_name>/<run id>/checkpoints/` (the best and last checkpoints are on MLflow), unless
   `scripts/compare_tornet.py` still needs them locally. Keep the old 64-filter series' checkpoints

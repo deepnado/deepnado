@@ -20,7 +20,7 @@ build functional code blocks prior to integration with the package command line 
    each checkpoint, prints each view's tornado rate to confirm the views match the paper's, and with
    `--out` saves the metrics and each checkpoint's path (JSON) and the per-sample probabilities
    (.npz):
-   `python scripts/compare_tornet.py -d /opt/tornet_data --cache-dir /home/reedjo/tornet_cache
+   `python scripts/compare_tornet.py -d /opt/tornet_data --cache-dir /opt/tornet_cache
    --out logs/compare/run v4=logs/<job>/<run id>/checkpoints/best-....ckpt`.
    Checkpoints that share a NAME (repeated, or a quoted glob such as
    `base='logs/<job>_seed*/*/checkpoints/best-*.ckpt'`) form a group: each is scored as NAME#1,
@@ -32,3 +32,10 @@ build functional code blocks prior to integration with the package command line 
    self-contained: no MLflow links. Needs `pip install -e .[report]`:
    `python scripts/baseline_report.py -c config/versions/v4_dropout0.1.json --compare
    logs/compare/v4_seeds --group v4 -o docs/baseline/baseline-report.pdf`.
+6. verify_cache.py - Checks a 4-frame sample cache (`deepnado-cache --frames 4`) for correctness and
+   integrity, one worker per split/year: completion markers and no leftover `.partial` files, the
+   last-frame files not rewritten, row counts, order, shapes and dtypes, per-frame labels and times
+   (300 s apart), every row read for unwritten frames or inf values, and a random sample of rows
+   compared exactly with the `.nc` files. It also reports repeated scans and per-frame label
+   patterns, and exits 1 if anything is wrong (~10 min for all years with 8 workers):
+   `python scripts/verify_cache.py -d /opt/tornet_data -c /opt/tornet_cache -j 8`.
