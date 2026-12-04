@@ -48,13 +48,15 @@ pipeline end to end and gives a first signal.
 | `t3_late_b3_4f` | late fusion, `temporal.fusion_block: 3`, batch 16 × 2 | ~3 h 05 |
 | `t4_conv3d_4f` | (2+1)D, batch 16 × 2 | ~3 h |
 | `t5_convlstm_4f` | ConvLSTM, batch 16 × 2 | ~3 h 30 |
-| `t6_late_b2_4f` (optional) | late fusion, `temporal.fusion_block: 2` | ~2 h 50 |
+| `t6_attention_4f` | CNN + transformer, full attention after block 3, batch 16 × 2 | ~5 h 50 |
+| `t7_late_b2_4f` (optional) | late fusion, `temporal.fusion_block: 2` | ~2 h 50 |
 
-`t6` runs only if late fusion leads, to see whether combining earlier or later matters. One seed
+`t6` is read against `t3` (same encoder, same fusion point): the difference is attention vs.
+concatenation. `t7` runs only if late fusion leads, to see whether combining earlier or later matters. One seed
 can't separate arms closer than ~0.008 AUCPR (v4's seed spread); arms within that of the leader go
 forward to Phase 4 as a pair.
 
-Time: ~11–14 h.
+Time: ~17–20 h.
 
 ## Phase 3: features, one at a time, on the best arm
 
@@ -63,19 +65,21 @@ is kept if it improves test AUCPR without breaking the gap rule.
 
 | Config | Change | Notes |
 | --- | --- | --- |
-| `t7_..._fdrop0.1` | `temporal.frame_dropout: 0.1` | Regularizer; also the first fix if Phase 2 arms overfit |
-| `t8_..._aux0.3` | `temporal.aux_loss_weight: 0.3` | Uses the per-frame labels |
-| `t9_..._bn` | `batchnorm: true` | Same LR (3e-4) |
-| `t10_bn_1f` | 1 frame + `batchnorm: true` | **Control:** BatchNorm's gain without time |
-| `t11_early_4f_diff` | early fusion + `temporal.difference_channels: true` | On the early arm whichever arm won; it only applies there |
+| `t8_..._fdrop0.1` | `temporal.frame_dropout: 0.1` | Regularizer; also the first fix if Phase 2 arms overfit |
+| `t9_..._aux0.3` | `temporal.aux_loss_weight: 0.3` | Uses the per-frame labels |
+| `t10_..._bn` | `batchnorm: true` | Same LR (3e-4) |
+| `t11_bn_1f` | 1 frame + `batchnorm: true` | **Control:** BatchNorm's gain without time |
+| `t12_early_4f_diff` | early fusion + `temporal.difference_channels: true` | On the early arm whichever arm won; it only applies there |
 
-Then one combined run with the kept features (`t12_...`). Time: ~10–16 h.
+Then one combined run with the kept features (`t13_...`). Time: ~10–16 h.
 
 ## Phase 4: the paper's numbers
 
-1. **Best config × seeds 1–5** (`deepnado -c <config> -s N`), against v4's 5 seeds. ~9–16 h.
+1. **Best config × seeds 1–5** (`deepnado -c <config> -s N`), against v4's 5 seeds. ~9–16 h
+   (early or late fusion) to ~29 h (CNN + transformer).
 2. **Frame ablation:** the same config at `n_frames: 2` × seeds 1–5 (1 frame is v4). Shows whether
-   gains grow with the number of frames. ~7–8 h (early fusion) to ~14 h (late fusion).
+   gains grow with the number of frames. ~7–8 h (early fusion) to ~14 h (late fusion)
+   or ~15 h (CNN + transformer).
 3. If BatchNorm was kept: `t10_bn_1f` × seeds 1–5 too, so the comparison separates BatchNorm from
    time. ~7 h.
 4. `scripts/compare_tornet.py` on every group: AUC, AUCPR, AUC-PD, best CSI, for all nulls, random
@@ -106,13 +110,13 @@ A null result (no arm beats v4) is still reported, with the ablation showing it.
 | --- | --- |
 | 0 | ~3 h of runs + cache build (hours, CPU-bound) |
 | 1 | ~1.5 h |
-| 2 | ~11–14 h |
-| 3 | ~10–16 h |
-| 4 | ~25–40 h |
-| **Total** | **~50–70 h** of rig time, about 3 days back to back |
+| 2 | ~17–20 h |
+| 3 | ~10–30 h |
+| 4 | ~25–50 h |
+| **Total** | **~55–100 h** of rig time, 3–4 days back to back |
 
-The upper end assumes late fusion wins (its runs are ~2× longer) and BatchNorm is kept (adds a
-control group). Runs are sequential, and **the whole program runs on one machine**: results
+The upper end assumes the CNN + transformer wins (its runs are ~4× v4's on this rig, so its
+Phase 3 and 4 runs dominate) and BatchNorm is kept (adds a control group). Runs are sequential, and **the whole program runs on one machine**: results
 from different hardware are never mixed in one comparison. That machine is the test rig, unless
 the Mac benchmark in [Appendix A](appendix-a-macbook-m5-max.md) says to move everything, v4
 baseline included, to the Mac.

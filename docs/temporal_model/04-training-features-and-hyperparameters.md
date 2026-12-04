@@ -39,8 +39,11 @@ level: at 1 the model *is* the baseline, and there is nothing temporal to config
 
 | Key | Type | Default | Values to try | What it does |
 | --- | --- | --- | --- | --- |
-| `temporal.fusion` | str | `"early"` | `early`, `late`, `conv3d`, `convlstm` | Where frames are combined ([Architectures](03-architectures.md)). |
+| `temporal.fusion` | str | `"early"` | `early`, `late`, `conv3d`, `convlstm`, `attention` | Where and how frames are combined ([Architectures](03-architectures.md)). |
 | `temporal.fusion_block` | int | `3` | 2, 3, (4) | `late` only: combine after this block. |
+| `temporal.attention_layers` | int | `2` | 2 (1, 4 only if attention wins) | `attention` only: transformer encoder layers. |
+| `temporal.attention_heads` | int | `4` | 4 | `attention` only: attention heads (192 / 4 = 48 numbers per head). |
+| `temporal.attention_dropout` | float | `0.1` | 0.1, 0.2 | `attention` only: dropout inside the transformer; raise it first if the arm overfits. |
 | `temporal.difference_channels` | bool | `false` | true | `early` only: add frame-to-frame differences as input channels. |
 | `temporal.frame_dropout` | float | `0.0` | 0.1, 0.2 | Training only: chance per sample of replacing one earlier frame with the next one. |
 | `temporal.aux_loss_weight` | float | `0.0` | 0.3, 0.5 | Weight λ of the auxiliary loss on earlier frames' labels. |
@@ -51,8 +54,8 @@ level: at 1 the model *is* the baseline, and there is nothing temporal to config
   temporal but trains the baseline would be a confusing mistake to find later.
 - `n_frames` > 1 without a `temporal` block uses the defaults above (early fusion, no extras).
 - Unknown keys inside `temporal` are an error (catches typos such as `fusion_blocks`).
-- `fusion_block` with a fusion other than `late`, or `difference_channels` with one other than
-  `early`, is an error.
+- `fusion_block` with a fusion other than `late`, `difference_channels` with one other than
+  `early`, or an `attention_*` key with one other than `attention`, is an error.
 - MLflow params are flattened with a dot: `temporal.fusion`, `temporal.frame_dropout`, ...
 - None of these names collide with existing keys.
 

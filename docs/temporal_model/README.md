@@ -19,7 +19,7 @@ meant to be the paper's contribution.
 | --- | --- | --- |
 | 1 | [Design overview](01-design-overview.md) | Why use time, what the four frames are, the storm-motion problem, what must not change |
 | 2 | [Changes to the baseline](02-changes-to-baseline.md) | File-by-file changes to the existing code, and what stays untouched |
-| 3 | [Architectures](03-architectures.md) | Early fusion, late fusion, (2+1)D convolution and ConvLSTM: shapes, parameters, cost |
+| 3 | [Architectures](03-architectures.md) | Early fusion, late fusion, (2+1)D convolution, ConvLSTM and a CNN + transformer: shapes, parameters, cost, other hybrid designs considered |
 | 4 | [Training features and hyperparameters](04-training-features-and-hyperparameters.md) | New config keys, frame dropout, difference channels, the per-frame auxiliary loss, BatchNorm |
 | 5 | [Hardware fit](05-hardware-fit.md) | Whether the test rig can do this with no new hardware: measured speed and memory, CPU, RAM, disk, PCIe, network, power, run times |
 | 6 | [Experiment plan](06-experiment-plan.md) | Phases, the runs in each, the success criterion, the time budget |
@@ -50,6 +50,8 @@ Terms used here on top of the [main glossary](../README.md#glossary).
 | **Late fusion** | Run the same network layers on each frame separately ("shared weights"), then combine the resulting feature maps deeper in the network. |
 | **Shared weights** | One set of layer weights applied to every frame, so the model learns one way to read a radar image, not four. |
 | **3D / (2+1)D convolution** | A filter that slides over time as well as space. "(2+1)D" splits it into a spatial 3×3 filter followed by a filter across frames, which is cheaper. |
+| **Transformer / attention** | A layer type where each input "token" (here, one frame's features at one position) computes how relevant every other token is and takes a weighted mix of them. It can relate things far apart in space or time in one step. |
+| **Token** | One item a transformer works on. Here, the 192 feature values at one of the 15 × 30 positions of one frame. |
 | **ConvLSTM** | A recurrent layer: it reads the frames one after another and keeps a running feature map (its "memory"), updated by convolutions. |
 | **Auxiliary loss** | An extra training target alongside the main one. Here, predicting each earlier frame's own tornado label. It is used for training only. |
 | **BatchNorm** | Batch normalization: rescales each layer's outputs to a steady mean and spread, using statistics of the current batch. |
