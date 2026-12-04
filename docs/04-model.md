@@ -120,3 +120,38 @@ argmax cell suggests where in the patch the model "saw" the tornado. Nothing use
 
 Feeding tilt-last data (`[B, 120, 240, 2]`) does not raise an error but produces a model that cannot
 learn. See [Data pipeline](03-data-pipeline.md#2-read-one-sample-from-disk).
+
+`TornadoLikelihood.forward` is three steps that other models reuse: `stack_inputs` (normalize,
+NaN → −3, concatenate variables and mask on the channel axis), `encode(x, c, upto_block)` (blocks 1
+to K) and `decode(x, c, from_block)` (the remaining blocks and the head).
+
+## Temporal model: CNN + transformer
+
+`models/temporal.py`'s `AttentionFusion` (`n_frames` > 1, `temporal.fusion: "attention"`) sees the
+last T frames of a sample. It subclasses `TornadoLikelihood`, so it has the same blocks, head and
+state-dict keys, plus `time_embedding` and `transformer.*` (~0.9 M parameters at 48 filters).
+
+```mermaid
+flowchart LR
+    F["frames 1–T<br/>[B, T, tilt, az, rng]"] --> E["blocks 1–3, shared weights<br/>(frames folded into the batch)"]
+    E --> T["T × 15 × 30 tokens of 192<br/>+ learned time embedding"]
+    T --> A["transformer encoder<br/>full space-time attention"]
+    A --> L["latest frame's tokens<br/>→ 192 × 15 × 30 map"]
+    L --> B4["block 4 + head"] --> M["[B, 1, 8, 15] map"]
+```
+
+A **transformer** layer lets every token (one frame's feature vector at one grid cell) take a
+weighted mix of every other token, with weights computed from how similar their contents are
+("attention"). Here that means a feature in the latest frame can find the same rotation in an
+earlier frame even where the storm has moved. The encoder is pre-norm (LayerNorm before attention
+and the feed-forward part), GELU, feed-forward width 4 × 192, with `attention_dropout` inside.
+The output map has the baseline's shape, so the head, the max pooling and the metrics are unchanged.
+
+| | Shape |
+| --- | --- |
+| Each radar variable, `range_folded_mask` | `[B, T, 2, 120, 240]` (oldest frame first) |
+| `coordinates` | `[B, 2, 120, 240]` (one set for all frames) |
+| Output | `[B, 1, 8, 15]` |
+
+Feeding a different number of frames than the model was built for raises an error. The design and
+the other architectures considered are in [Architectures](temporal_model/03-architectures.md).

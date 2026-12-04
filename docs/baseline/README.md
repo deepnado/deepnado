@@ -4,7 +4,7 @@
 Table 2) under the paper's protocol: 5 random seeds, the full TorNet test split (2013–2022), and the
 paper's three views (all nulls, random nulls, warning nulls vs. confirmed tornadoes) and four
 metrics (AUC, AUC-PD, CSI, accuracy). The config is
-[`config/versions/v4_dropout0.1.json`](../../config/versions/v4_dropout0.1.json), run with seeds 1–5.
+[`config/baseline/v4_dropout0.1.json`](../../config/baseline/v4_dropout0.1.json), run with seeds 1–5.
 
 The goal of this baseline is to be **comparable** to the published CNN, not to beat it. It is the
 reference point for the temporal model (all 4 radar frames per sample), which is meant to improve

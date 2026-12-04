@@ -103,5 +103,8 @@ In scope today:
 - Recording metrics, diagnostic charts, radar images and checkpoints to MLflow.
 - Plotting radar samples (developer aid).
 
-Not in scope yet: serving predictions, live NEXRAD ingestion, multi-frame (temporal) models, and
-model variants beyond the baseline.
+- A first multi-frame (temporal) model: the CNN + transformer `AttentionFusion`, which reads up to
+  all 4 frames of a sample (`n_frames`, see [Model](04-model.md#temporal-model-cnn--transformer)).
+
+Not in scope yet: serving predictions, live NEXRAD ingestion, and the other temporal architectures
+in the [design](temporal_model/README.md).

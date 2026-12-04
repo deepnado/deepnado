@@ -22,6 +22,10 @@ def remove_time_dim(data):
     return preprocess.remove_time_dim(data)
 
 
+def keep_frames(data):
+    return preprocess.keep_frames(data)
+
+
 def add_coordinates(data, include_az, tilt_last):
     return preprocess.add_coordinates(data, include_az=include_az, tilt_last=tilt_last)
 
@@ -99,6 +103,7 @@ class TornadoDataLoader:
         subset: str = "all",
         shuffle: bool = False,
         az_shift: int = 0,
+        n_frames: int = 1,
     ):
         """
         Initializes torch.utils.data.DataLoader for training CNN Tornet baseline.
@@ -118,6 +123,10 @@ class TornadoDataLoader:
                     swaps in a DistributedSampler that keeps this setting.
         az_shift - training augmentation: shift each sample by a random number of azimuth bins
                     in [-az_shift, az_shift] (0 turns it off)
+        n_frames - number of frames per sample, ending with the latest (1-4). 1 drops the time
+                    axis (the baseline); more keep it, so radar and mask are
+                    [batch, time, tilt, az, rng] (tilt first) while the label, coordinates and
+                    metadata stay per sample. The azimuth shift moves every frame alike.
         select_keys - Only generate a subset of keys from each tornet sample
         tilt_last - If True (default), order of dimensions is left as [batch,azimuth,range,tilt]
                     If False, order is permuted to [batch,tilt,azimuth,range]
@@ -129,7 +138,7 @@ class TornadoDataLoader:
 
         After loading TorNet samples, this does the following preprocessing:
         - Optionally permutes order of dimensions to not have tilt last
-        - Takes only last time frame
+        - Takes only last time frame (n_frames=1), or keeps the frames' time axis
         - adds 'coordinates' variable used by CoordConv layers. If include_az is True, this
         includes r, r^{-1} (and az if include_az is True)
         - Splits sample into inputs,label
@@ -151,7 +160,7 @@ class TornadoDataLoader:
 
         transform_list = [
             numpy_to_torch,
-            remove_time_dim,
+            remove_time_dim if n_frames == 1 else keep_frames,
             TransformAddCoordinates(include_az=include_az, tilt_last=tilt_last),
         ]
         if az_shift > 0:
@@ -176,12 +185,13 @@ class TornadoDataLoader:
                 variables=constants.ALL_VARIABLES,
                 tilt_last=tilt_last,
                 transform=transform,
+                n_frames=n_frames,
             )
         else:
             dataset = TornadoDataset(
                 file_list,
                 variables=constants.ALL_VARIABLES,
-                n_frames=1,
+                n_frames=n_frames,
                 tilt_last=tilt_last,
                 transform=transform,
             )

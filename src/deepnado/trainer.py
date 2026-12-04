@@ -27,6 +27,7 @@ from torchmetrics.classification import (
 
 
 from deepnado.models.baseline import TornadoLikelihood
+from deepnado.models.temporal import AttentionFusion
 from deepnado.visuals import MlflowVisuals
 
 
@@ -113,12 +114,10 @@ class LightningWrapper(pl.LightningModule):
 
     def __init__(self, config):
         super().__init__()
-        self.model = None
-        if config["model"] == "baseline":
-            self.model = TornadoLikelihood(
-                start_filters=config.get("start_filters", 48),
-                drop_rate=config.get("dropout", 0.1),
-            )
+        # Kept in the checkpoint (not sent to the loggers: train() logs the config itself), so
+        # scripts can rebuild the right model, e.g. a temporal one, from a checkpoint alone.
+        self.save_hyperparameters(config, logger=False)
+        self.model = build_model(config)
         self.lr = config["learning_rate"]
         self.label_smoothing = config["label_smooth"]
         self.weight_decay = config["weight_decay"]
@@ -329,6 +328,36 @@ class LightningWrapper(pl.LightningModule):
         return [optimizer], [scheduler]
 
 
+def build_model(config):
+    """
+    The model a config asks for: the baseline TornadoLikelihood for one frame (n_frames 1, the
+    default), or the temporal arm named by temporal.fusion for more.
+    """
+    common = dict(
+        start_filters=config.get("start_filters", 48), drop_rate=config.get("dropout", 0.1)
+    )
+    n_frames = config.get("n_frames", 1)
+    if n_frames == 1:
+        return TornadoLikelihood(**common)
+    temporal = {**TEMPORAL_DEFAULTS, **config.get("temporal", {})}
+    if temporal["fusion"] == "attention":
+        return AttentionFusion(
+            n_frames=n_frames,
+            attention_layers=temporal["attention_layers"],
+            attention_heads=temporal["attention_heads"],
+            attention_dropout=temporal["attention_dropout"],
+            **common,
+        )
+    raise ValueError(f"Unknown temporal.fusion {temporal['fusion']!r}")
+
+
+def flatten_params(config):
+    """The config as flat MLflow params: the temporal block becomes temporal.<key>."""
+    flat = {k: v for k, v in config.items() if k != "temporal"}
+    flat.update({f"temporal.{k}": v for k, v in config.get("temporal", {}).items()})
+    return flat
+
+
 def exponential_decay(step, rate, decay_steps):
     """LR multiplier rate**(step / decay_steps) (Keras ExponentialDecay, staircase=False)."""
     return rate ** (step / decay_steps)
@@ -431,7 +460,60 @@ def validate_log_config(config):
     assert (
         isinstance(max_gap, (int, float)) and not isinstance(max_gap, bool) and 0 < max_gap <= 1
     ), "max_train_val_gap must be in (0, 1]."
+    accumulate = config.get("accumulate_grad_batches", 1)
+    assert (
+        isinstance(accumulate, int) and not isinstance(accumulate, bool) and accumulate >= 1
+    ), "accumulate_grad_batches must be an integer >= 1."
+    _validate_temporal(config)
     return config
+
+
+def _validate_temporal(config):
+    """Checks n_frames and the nested temporal block, filling in the block's defaults."""
+    n_frames = config.get("n_frames", 1)
+    assert (
+        isinstance(n_frames, int) and not isinstance(n_frames, bool) and 1 <= n_frames <= 4
+    ), "n_frames must be an integer from 1 to 4 (1 is the single-frame baseline)."
+    if n_frames == 1:
+        assert "temporal" not in config, (
+            "A temporal block needs n_frames > 1; with n_frames 1 the model is the baseline and "
+            "the block would be ignored."
+        )
+        return
+    temporal = config.get("temporal")
+    assert (
+        isinstance(temporal, dict) and "fusion" in temporal
+    ), f"n_frames > 1 needs a temporal block naming its fusion; implemented: {FUSIONS}."
+    unknown = set(temporal) - set(TEMPORAL_DEFAULTS)
+    assert (
+        not unknown
+    ), f"Unknown temporal keys {sorted(unknown)}; allowed: {sorted(TEMPORAL_DEFAULTS)}"
+    assert (
+        temporal["fusion"] in FUSIONS
+    ), f"temporal.fusion {temporal['fusion']!r} is not implemented; implemented: {FUSIONS}."
+    layers = temporal.setdefault("attention_layers", TEMPORAL_DEFAULTS["attention_layers"])
+    heads = temporal.setdefault("attention_heads", TEMPORAL_DEFAULTS["attention_heads"])
+    drop = temporal.setdefault("attention_dropout", TEMPORAL_DEFAULTS["attention_dropout"])
+    for name, value in (("attention_layers", layers), ("attention_heads", heads)):
+        assert (
+            isinstance(value, int) and not isinstance(value, bool) and value >= 1
+        ), f"temporal.{name} must be an integer >= 1."
+    assert (
+        isinstance(drop, (int, float)) and not isinstance(drop, bool) and 0 <= drop < 1
+    ), "temporal.attention_dropout must be in [0, 1)."
+    width = 4 * config.get("start_filters", 48)  # channels out of block 3: the token width
+    assert width % heads == 0, f"temporal.attention_heads must divide the token width {width}."
+
+
+# Fusions implemented so far. The design (docs/temporal_model/) also plans early, late, conv3d and
+# convlstm.
+FUSIONS = ["attention"]
+TEMPORAL_DEFAULTS = {
+    "fusion": None,  # required when n_frames > 1
+    "attention_layers": 2,
+    "attention_heads": 4,
+    "attention_dropout": 0.1,
+}
 
 
 LR_SCHEDULES = ["exponential", "cosine"]
@@ -521,6 +603,7 @@ def train(logger, data_root, training_config, seed=None):
         workers=config["nworkers"],
         tilt_last=False,  # the model expects [batch, tilt, az, rng]
         cache_dir=config.get("cache_dir"),
+        n_frames=config.get("n_frames", 1),
     )
     val_fraction = config.get("val_fraction", 0.0)
     if val_fraction > 0:
@@ -577,7 +660,7 @@ def train(logger, data_root, training_config, seed=None):
         # True uploads the best and last checkpoints as run artifacts when training ends.
         log_model=config.get("mlflow_log_checkpoints", True),
     )
-    mlflow_logger.log_hyperparams(config)
+    mlflow_logger.log_hyperparams(flatten_params(config))
     # <log_dir>/<job_name>/<MLflow run id>/checkpoints. Only rank 0 has the run id; Lightning
     # broadcasts rank 0's dirpath to the other ranks in ModelCheckpoint.setup.
     checkpoint = best_checkpoint_callback(
@@ -595,6 +678,8 @@ def train(logger, data_root, training_config, seed=None):
         devices=config["devices"],
         num_sanity_val_steps=0,
         max_epochs=config["epochs"],
+        # Several smaller batches per weight update, when a full batch doesn't fit in memory.
+        accumulate_grad_batches=config.get("accumulate_grad_batches", 1),
     )
 
     # Train the model

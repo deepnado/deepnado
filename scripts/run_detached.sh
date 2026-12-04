@@ -3,7 +3,7 @@
 # Output goes to logs/runs/<name>-<timestamp>.log (not /tmp, so it survives a reboot), and the
 # job's exit code is appended as the last line ("exit=N").
 #
-#   scripts/run_detached.sh v6 deepnado -v -c config/versions/v6_48filters_10ep.json
+#   scripts/run_detached.sh v6 deepnado -v -c config/baseline/v6_48filters_10ep.json
 #   tail -f logs/runs/full-*.log
 set -euo pipefail
 if [ $# -lt 2 ]; then

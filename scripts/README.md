@@ -7,7 +7,7 @@ build functional code blocks prior to integration with the package command line 
 
 1. plot_example.py - This script simply creates a data loader, adds some test files, and runs the
    existing plot utility.
-2. run_detached.sh - Runs a long job (e.g. `deepnado -v -c config/versions/v1_48filters_lr3e-4_12ep.json`) detached
+2. run_detached.sh - Runs a long job (e.g. `deepnado -v -c config/baseline/v1_48filters_lr3e-4_12ep.json`) detached
    from the terminal with `setsid nohup`, logging to `logs/runs/<name>-<timestamp>.log`, with
    `exit=N` as the last line.
 3. gpu_telemetry.sh - Logs GPU temperature, power draw, clocks and utilisation every 10 s (or the
@@ -30,7 +30,7 @@ build functional code blocks prior to integration with the package command line 
    `docs/baseline/baseline-report.pdf`) from a config, a seed group's `compare_tornet.py --out`
    files and the seeds' MLflow runs (found from the run id in each checkpoint path). The PDF is
    self-contained: no MLflow links. Needs `pip install -e .[report]`:
-   `python scripts/baseline_report.py -c config/versions/v4_dropout0.1.json --compare
+   `python scripts/baseline_report.py -c config/baseline/v4_dropout0.1.json --compare
    logs/compare/v4_seeds --group v4 -o docs/baseline/baseline-report.pdf`.
 6. verify_cache.py - Checks a 4-frame sample cache (`deepnado-cache --frames 4`) for correctness and
    integrity, one worker per split/year: completion markers and no leftover `.partial` files, the

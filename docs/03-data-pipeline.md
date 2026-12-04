@@ -78,7 +78,12 @@ flowchart LR
 | `az_lower`, `az_upper`, `rng_lower`, `rng_upper` | `[1]` | Where the patch sits relative to the radar |
 | `time`, `tornado_start_time`, `tornado_end_time` | `[1]` | Unix seconds (0 if not applicable) |
 
-Only the last of the four time frames is read (`n_frames=1`).
+The baseline reads only the last of the four time frames (`n_frames=1`). With `n_frames` > 1 the
+radar variables and the mask keep a time axis, `[time, tilt, az, rng]` (oldest frame first), and
+`label` and `time` hold every frame's value; the loader's `keep_frames` transform then keeps the
+time axis for radar and mask only and takes the last frame's label and metadata, so a batch is
+`[batch, time, tilt, az, rng]` with one label per sample. One set of coordinates serves every
+frame (the patch doesn't move), and the azimuth shift moves all frames by the same draw.
 
 ### The four time frames
 
@@ -175,8 +180,9 @@ belong to the 2021 cache.
 temporal model next to an existing last-frame year, in the same row order (checked against
 `meta.npz`), writing `*.partial` files and renaming them before `PREV_COMPLETE`. The last-frame
 files are not rewritten, so 1-frame training reads exactly the same bytes as before. They take
-3× the space of the last frame (~426 GB for all years; 568 GB in total with frame 4). Training
-doesn't read them yet; see [Temporal model design](temporal_model/02-changes-to-baseline.md).
+3× the space of the last frame (~426 GB for all years; 568 GB in total with frame 4). `CachedTornadoDataset(n_frames=...)` reads them when a config sets `n_frames` > 1, slicing only the
+frames it needs from each row; a year without `PREV_COMPLETE` is an error naming the build command.
+See [Temporal model design](temporal_model/02-changes-to-baseline.md).
 `scripts/verify_cache.py` checks a built 4-frame cache end to end (all rows read, a sample compared
 with the `.nc` files); the full check on 2026-12-03 found no problems.
 

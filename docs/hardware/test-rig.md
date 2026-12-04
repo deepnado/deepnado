@@ -163,7 +163,7 @@ Start the telemetry before a long run, so if the rig goes down the last readings
 
 ```bash
 scripts/gpu_telemetry.sh 2           # every 2 s → logs/telemetry/gpu-*.csv and system-*.csv
-scripts/run_detached.sh v1 deepnado -v -c config/versions/v1_48filters_lr3e-4_12ep.json
+scripts/run_detached.sh v1 deepnado -v -c config/baseline/v1_48filters_lr3e-4_12ep.json
 scripts/gpu_telemetry.sh stop        # afterwards
 ```
 

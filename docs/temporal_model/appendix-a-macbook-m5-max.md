@@ -77,7 +77,7 @@ dtype=torch.float16)`. Divide its ms/step into the GTX 1080's and compare with t
   last decimal places, and the PyTorch versions differ (the rig is pinned at 2.7.1 for Pascal), so
   a score from the Mac and a score from the rig aren't a like-for-like comparison. The whole
   temporal program, and the baseline it is compared against, runs on a single machine. If that is
-  the Mac, v4's 5 seeds are re-run on the Mac first (`config/versions/v4_dropout0.1.json` with
+  the Mac, v4's 5 seeds are re-run on the Mac first (`config/baseline/v4_dropout0.1.json` with
   the Mac's batch-size change as a new config), and the paper states the hardware.
 - **PyTorch MPS gaps.** Some operations are missing or slow on MPS and fall back to the CPU (with
   `PYTORCH_ENABLE_MPS_FALLBACK=1`) or fail. Check the custom pieces: CoordConv's padding, the
