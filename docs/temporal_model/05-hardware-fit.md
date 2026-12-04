@@ -4,7 +4,8 @@ Can the [test rig](../hardware/test-rig.md) (i7-7700K, 64 GB RAM, 4 × GTX 1080 
 PCIe x1 risers, 1 TB NVMe, 1 GbE) train the temporal model **without buying anything**? Short
 answer: yes, with three no-cost changes: free disk by removing the redundant download tarballs
 (done 2026-12-03), do the input preprocessing on the GPUs, and use gradient accumulation for the heavier arms.
-Expect early fusion to take about as long as v4 and the other arms 2–2.5× as long.
+Expect early fusion to take about as long as v4, the other convolutional arms 2–2.5× as long, and
+the CNN + transformer ~4×.
 
 Measured 2026-12-03 unless marked as an estimate.
 
@@ -31,9 +32,13 @@ Measured on one GPU with random inputs (forward + backward + AdamW, `cudnn.bench
 | Late fusion after block 2, 4 frames, batch 32 | — | 538 | 7.56 GiB |
 | Late fusion after block 3, 4 frames, batch 32 | 596 | — | 7.56 GiB |
 | Late fusion after block 3, 4 frames, batch 16 | 283 | 323 | 5.02 GiB |
+| CNN + transformer (full attention), 4 frames, batch 16 | — | 749 | 5.29 GiB |
+| CNN + transformer (divided attention), 4 frames, batch 16 | — | 645 | 4.95 GiB |
 
 - Early fusion costs ~10% more compute. Late fusion ~3–3.4×. (2+1)D and ConvLSTM are estimated at
-  2.7–3× from operation counts (not yet measured).
+  2.7–3× from operation counts (not yet measured). The CNN + transformer arm is ~2.3× late fusion,
+  ~8× the baseline: Pascal has no tensor cores, so its attention and transformer layers are slow
+  here (measured 2026-12-03).
 - **Mixed precision won't help.** Pascal cards run float16 *math* at a fraction of float32 speed
   (1/64 on the GTX 1080), so automatic mixed precision would slow training down. float16 *storage*
   (cache, loader, PCIe transfer) is fine and is used.
@@ -52,7 +57,8 @@ Two no-cost options:
    instead of storing them. Keeps batch 32, costs ~20% more compute. Fallback if accumulation
    misbehaves with BatchNorm.
 
-(2+1)D and ConvLSTM run block 1 per frame too and need the same treatment. Early fusion's memory
+(2+1)D, ConvLSTM and the CNN + transformer run block 1 per frame too and need the same treatment
+(the transformer adds little memory at 1,800 tokens: 5.29 vs. 5.02 GiB at batch 16). Early fusion's memory
 doesn't change.
 
 ## Run-time estimates
@@ -69,10 +75,12 @@ Estimates are ±25% until Phase 0 measures a real epoch.
 | Late fusion after block 2 (batch 16 × 2) | ~860 | ~2.0 | ~2 h 50 |
 | Late fusion after block 3 (batch 16 × 2) | ~950 | ~2.2 | ~3 h 05 |
 | (2+1)D / ConvLSTM (estimated compute) | ~900–1,100 | 2.0–2.5 | ~3 h – 3 h 30 |
+| CNN + transformer, full attention (batch 16 × 2) | ~1,800 | ~4.1 | ~5 h 50 |
 
-**The whole [experiment plan](06-experiment-plan.md)** (~30 runs including seeds): about 50–70
-rig-hours, so about 3 days of back-to-back running, or a week or more alongside other use. At
-~0.7 kW for the machine that is roughly 35–50 kWh of electricity.
+**The whole [experiment plan](06-experiment-plan.md)** (~30 runs including seeds): about 55–100
+rig-hours, so 3–4 days of back-to-back running, or one to two weeks alongside other use. The upper
+end is the case where the CNN + transformer wins and its 5 seeds (~29 h) are run. At ~0.7 kW for
+the machine that is roughly 40–70 kWh of electricity.
 
 These estimates assume the CPU and disk keep up, which the next sections check.
 
@@ -272,7 +280,7 @@ The build reads every `.nc` file again (zlib decompression, CPU-bound, 8 process
 
 ## Phase 0 benchmarks
 
-`scripts/bench_temporal.py` (new) repeats today's single-GPU measurements for all four arms on a
+`scripts/bench_temporal.py` (new) repeats today's single-GPU measurements for all five arms on a
 1080 and a 1070, then:
 
 1. Loader-only throughput (no model) for 1, 2 and 4 frames, with and without `gpu_preprocess`.
@@ -287,7 +295,7 @@ Then update the tables on this page with measured numbers and the dates they wer
 | Resource | Verdict | Action (no spend) |
 | --- | --- | --- |
 | GPU compute | Enough. Early fusion ~same speed as v4; others 2–2.5× slower | None |
-| GPU memory | Late / (2+1)D / ConvLSTM too tight at batch 32 | Batch 16 × accumulate 2 |
+| GPU memory | Late / (2+1)D / ConvLSTM / CNN + transformer too tight at batch 32 | Batch 16 × accumulate 2 |
 | CPU | Likely bottleneck at 4 frames | `gpu_preprocess` |
 | PCIe x1 | Too slow for float32 4-frame batches | `gpu_preprocess` (float16 transfer) |
 | Disk speed | Enough (3.0 GB/s vs. ~1.3 GB/s needed) | None |

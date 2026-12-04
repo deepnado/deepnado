@@ -1,8 +1,9 @@
 # 3. Architectures
 
-Four ways to combine the frames, from simplest to most explicitly temporal. All four reuse the
-baseline's VGG-style blocks (`VggBlock`, built from `CoordConv2D`), its 1×1 head and its max-pooled
-output, and all keep 48 start filters. The baseline itself has ~4.7 M parameters and, at batch 32,
+Five ways to combine the frames: four convolutional ones, from simplest to most explicitly
+temporal, and a CNN + transformer hybrid. All five reuse the baseline's VGG-style blocks
+(`VggBlock`, built from `CoordConv2D`), its 1×1 head and its max-pooled output, and all keep 48
+start filters. The baseline itself has ~4.7 M parameters and, at batch 32,
 takes 189 ms per training step on a GTX 1070 (the slowest card).
 
 The baseline, for reference (shapes per sample, channels first):
@@ -114,12 +115,64 @@ flowchart LR
 - **Weakness:** biggest change, most parameters (more to overfit), slowest; with only 4 steps its
   advantage over simply concatenating 4 frames may be small.
 
-## Will 3D convolution or ConvLSTM make a difference?
+## CNN + transformer (`temporal.fusion: "attention"`)
+
+Late fusion's encoder with attention as the way frames are combined. Blocks 1–3 run on each frame
+with shared weights, exactly as in late fusion. The four 192 × 15 × 30 feature maps become
+4 × 450 = 1,800 **tokens** (one per frame and position, each a 192-number feature vector), and a
+learned **time embedding** is added to each so the model knows which frame a token came from.
+A small transformer encoder (2 layers, 4 attention heads, width 192) lets every token look at
+every other token, in every frame. The frame-4 tokens, now informed by all four frames, are
+folded back into a 192 × 15 × 30 map for block 4 and the head.
+
+```mermaid
+flowchart LR
+    F["frames 1–4"] --> E["blocks 1–3<br/>shared weights"]
+    E --> T["1,800 tokens<br/>4 frames × 15 × 30<br/>+ time embedding"]
+    T --> A["transformer encoder<br/>2 layers, 4 heads<br/>full space-time attention"]
+    A --> L["frame-4 tokens<br/>→ 192 × 15 × 30"]
+    L --> B4["block 4"] --> H["head → score"]
+```
+
+- **Parameters:** +~0.9 M (+19%). **Compute:** ~2.3× late fusion (749 ms per 16 samples on a
+  GTX 1070, measured, vs. 323 ms). **Memory:** 5.29 GiB at batch 16 (measured), so batch 16 × 2
+  like the other heavy arms.
+- **Idea:** **attention** matches *content*: a feature in frame 4 can directly find the same
+  rotation in frame 1 at a *different* position, wherever the storm has moved within the 15 × 30
+  grid (each cell covers 8 × 8 input pixels). That answers the storm-motion problem head on,
+  where the convolutional arms rely on wide receptive fields. Comparing it with late fusion,
+  which has the same encoder and the same fusion point, isolates one question: attention vs.
+  concatenation.
+- **Why full space-time attention, not "divided":** divided attention (across time at each
+  position, then across space within each frame) was measured at 645 ms vs. 749 ms, only ~15%
+  cheaper, but its time step compares the *same* position across frames, the blind spot of the
+  (2+1)D arm.
+- **Weakness:** the most new parameters and the weakest built-in assumptions, so it is the arm
+  most likely to overfit on ~13,900 tornado samples; it starts with attention dropout 0.1 and
+  follows the gap rule like the others. With only 4 frames, attention across time alone adds
+  little; the value is in attending across time *and* space.
+- **On Apple silicon** most of its compute is still the CNN blocks (~70% of the operations); the
+  transformer is ~22%. See [Appendix A](appendix-a-macbook-m5-max.md).
+
+### Other CNN + transformer designs considered
+
+| Design | How it works | Why not here |
+| --- | --- | --- |
+| Temporal transformer on pooled features | CNN per frame → one vector per frame → transformer over the 4 vectors | Pools away *where* things are before comparing frames; 4 tokens is too short a sequence to need attention |
+| Divided space-time attention (TimeSformer-style) | Alternate attention across time per position and across space per frame | Measured; ~15% cheaper but weaker on motion (above) |
+| Attention earlier (after block 2, 30 × 60) | Same as the chosen design, one block earlier | 7,200 tokens: ~16× the attention cost and memory. A follow-up if attention wins |
+| Hybrid ViT (ViT-style transformer on a CNN stem) | Small CNN stem, then most layers are a transformer | A new backbone, not a temporal change: confounds the comparison and needs far more data |
+| Axial / windowed attention (Swin-style) | Attention within local windows or along one axis at a time | Cheaper at high resolution, not needed at 1,800 tokens |
+| Pretrained ViT / VLM encoder | Large image-pretrained encoder, fine-tuned | Parked until after the temporal work (SME idea) |
+| CNN-LSTM / CNN-GRU | Pooled CNN features per frame through a recurrent layer | Covered in spirit by the ConvLSTM arm, which keeps spatial detail |
+
+## Will 3D convolution, ConvLSTM or attention make a difference?
 
 Honestly, unknown, and the plan treats it as a question to measure, not assume. Reasons to doubt it:
 the sequence is only 4 frames long, so concatenation (late fusion) can already see all of them at
-once; and the extra parameters pull against the overfitting limit. Reasons it might help: both
-build in the order of the frames, and ConvLSTM can carry a feature forward as the storm moves.
+once; and the extra parameters pull against the overfitting limit. Reasons it might help: (2+1)D
+and ConvLSTM build in the order of the frames, ConvLSTM can carry a feature forward as the storm
+moves, and attention can match a feature across frames at different positions.
 
 The rule for the paper: an arm counts as better only if its test AUCPR beats late fusion's by more
 than the seed-to-seed spread (about 0.008 for v4) in the single-seed screen, **and** it holds up

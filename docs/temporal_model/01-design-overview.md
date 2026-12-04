@@ -57,8 +57,10 @@ flowchart LR
     end
 ```
 
-The four "shared blocks" boxes are one set of weights used four times. The (2+1)D and ConvLSTM
-options are in [Architectures](03-architectures.md).
+The four "shared blocks" boxes are one set of weights used four times. The (2+1)D, ConvLSTM and
+CNN + transformer options are in [Architectures](03-architectures.md). The CNN + transformer
+replaces late fusion's "combine" step with attention, which can match a feature across frames at
+different positions: a direct answer to the motion problem.
 
 ## What must not change
 
