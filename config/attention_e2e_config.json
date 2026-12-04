@@ -1,0 +1,43 @@
+{
+    "model": "baseline",
+    "n_frames": 4,
+    "temporal": {
+        "fusion": "attention",
+        "attention_layers": 2,
+        "attention_heads": 4,
+        "attention_dropout": 0.1
+    },
+    "epochs": 2,
+    "batch_size": 16,
+    "accumulate_grad_batches": 2,
+    "train_years": [
+        2020
+    ],
+    "val_fraction": 0.1,
+    "start_filters": 48,
+    "dropout": 0.1,
+    "learning_rate": 0.0003,
+    "weight_decay": 0.05,
+    "lr_schedule": "cosine",
+    "warmup_epochs": 1,
+    "augment_az_shift": 24,
+    "max_train_val_gap": 0.05,
+    "stop_after_gap_epochs": 2,
+    "wN": 1.0,
+    "w0": 1.0,
+    "w1": 1.0,
+    "w2": 2.0,
+    "wW": 0.5,
+    "nworkers": 4,
+    "label_smooth": 0.1,
+    "loss": "cce",
+    "head": "maxpool",
+    "seed": 1234,
+    "mlflow_name": "e2e",
+    "mlflow_tracking_uri": "http://mnemosyne.local:5555",
+    "mlflow_s3_endpoint_url": "http://mnemosyne.local:9000",
+    "job_name": "e2e_attention_4f_2020",
+    "log_dir": "./logs",
+    "devices": [0],
+    "cache_dir": "/opt/tornet_cache"
+}

@@ -180,20 +180,42 @@ of worker processes (the default is the CPU count). If a requested year isn't ca
 with an error that gives the command to build it.
 
 `--frames 4` also stores the three earlier frames of each sample beside the last one
-(`radar_prev.npy`, `mask_prev.npy`, `meta_prev.npz`, `PREV_COMPLETE`), for the planned temporal
-model. That takes 3× the space of the last frame (~426 GB more for all years); the last-frame files
-are left as they are. Training doesn't read them yet.
+(`radar_prev.npy`, `mask_prev.npy`, `meta_prev.npz`, `PREV_COMPLETE`), for the temporal model
+(`n_frames` > 1). That takes 3× the space of the last frame (~426 GB more for all years); the
+last-frame files are left as they are, and 1-frame training reads only them.
+
+## Temporal model (CNN + transformer)
+
+Setting `"n_frames": 2`–`4` in a training config feeds the model the last N radar frames of each
+sample (5 minutes apart) instead of only the latest. So far one architecture is implemented,
+`temporal.fusion: "attention"`: the baseline's blocks 1–3 run on every frame with shared weights, a
+2-layer transformer attends across all frames and positions of the block-3 feature maps, and the
+latest frame's features go on through block 4 and the head. The label is still the latest frame's.
+
+```json
+"n_frames": 4,
+"temporal": {"fusion": "attention", "attention_layers": 2, "attention_heads": 4,
+             "attention_dropout": 0.1},
+"batch_size": 16,
+"accumulate_grad_batches": 2
+```
+
+It needs the earlier frames cached (`deepnado-cache --frames 4`), and at 4 frames it fits an 8 GB
+GPU at batch 16, so use `accumulate_grad_batches: 2` to keep 32 samples per weight update.
+`config/attention_e2e_config.json` is a quick check on 2020. The design, and the other
+architectures planned beside it, are in `docs/temporal_model/`.
 
 ## Repository layout
 
 ```
 deepnado/
 ├── config/                       # dev and smoke-test training configs
-│   └── versions/                 # full-run configs, one vN_<description>.json per run, and an index
+│   ├── baseline/                 # baseline full-run configs, one vN_<description>.json per run, and an index
+│   └── temporal/                 # temporal full-run configs, one tN_<description>.json per run, and an index
 ├── docs/                         # system design docs, latest results (start at docs/README.md)
 │   ├── baseline/                 # PDF report: the single-frame baseline vs. the TorNet paper
 │   ├── hardware/                 # training machines: test rig inventory, power caps
-│   ├── temporal_model/           # design of the planned multi-frame (temporal) model
+│   ├── temporal_model/           # design of the multi-frame (temporal) model
 │   └── references/               # papers the results are compared against (TorNet, AIES 2025)
 ├── logs/                         # local checkpoints (log_dir "./logs"); gitignored
 ├── src/deepnado/
@@ -210,6 +232,7 @@ deepnado/
 │   │   └── utils.py              # catalog queries and the held-out episode split
 │   ├── models/
 │   │   ├── baseline.py           # TornadoLikelihood (VGG-style CoordConv CNN)
+│   │   ├── temporal.py           # AttentionFusion: multi-frame CNN + transformer
 │   │   └── coordconv.py          # vendored from mit-ll/tornet
 │   └── plotting/                 # polar radar plots and colormaps
 ├── tests/unit/                   # pytest suite; sample data in tests/unit/resources

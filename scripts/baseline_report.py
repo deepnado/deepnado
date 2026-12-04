@@ -9,7 +9,7 @@ it copies the numbers in and never links or cites MLflow runs.
 
     python scripts/compare_tornet.py -d /opt/tornet_data --cache-dir /opt/tornet_cache \\
         --out logs/compare/v4_seeds v4='logs/v4_dropout0.1_seed*/*/checkpoints/best-*.ckpt'
-    python scripts/baseline_report.py -c config/versions/v4_dropout0.1.json \\
+    python scripts/baseline_report.py -c config/baseline/v4_dropout0.1.json \\
         --compare logs/compare/v4_seeds --group v4 -o docs/baseline/baseline-report.pdf
 
 Needs the `report` extra (reportlab, scipy): pip install -e .[report]
@@ -192,7 +192,7 @@ def seed_list(rs):
 
 
 def versions_table(path):
-    """Rows of config/versions/README.md's first table (the results), keyed by its header."""
+    """Rows of config/baseline/README.md's first table (the results), keyed by its header."""
     rows, header = [], None
     for line in open(path):
         if not line.startswith("|"):
@@ -854,7 +854,7 @@ def main():
     ap.add_argument("-c", "--config", required=True, help="the baseline's version config")
     ap.add_argument("--compare", required=True, help="compare_tornet.py --out prefix")
     ap.add_argument("--group", required=True, help="the seed group's NAME in the compare output")
-    ap.add_argument("--versions", default="config/versions/README.md", help="versions index")
+    ap.add_argument("--versions", default="config/baseline/README.md", help="versions index")
     ap.add_argument("-o", "--output", required=True, help="PDF to write")
     build(ap.parse_args())
 

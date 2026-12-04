@@ -31,8 +31,10 @@ import json
 import numpy as np
 import torch
 
+from deepnado.common.constants import ALL_VARIABLES
 from deepnado.data.loader import TornadoDataLoader
 from deepnado.models.baseline import TornadoLikelihood
+from deepnado.trainer import build_model
 
 CATEGORY = {"TOR": 0, "NUL": 1, "WRN": 2}
 VIEWS = {"NC": None, "RC": CATEGORY["WRN"], "WC": CATEGORY["NUL"]}  # category dropped per view
@@ -96,12 +98,29 @@ def print_summary(summary):
 
 
 def load_model(path, device):
-    state = torch.load(path, map_location="cpu", weights_only=False)["state_dict"]
-    state = {k[len("model.") :]: v for k, v in state.items() if k.startswith("model.")}
+    """(model, start_filters, n_frames) for a checkpoint. Checkpoints that saved their config
+    (hyper_parameters) are rebuilt from it, temporal ones included; older ones are baselines."""
+    ckpt = torch.load(path, map_location="cpu", weights_only=False)
+    state = {k[len("model.") :]: v for k, v in ckpt["state_dict"].items() if k.startswith("model.")}
     start_filters = state["blk1.conv_block.0.conv.weight"].shape[0]  # width from the weights
-    model = TornadoLikelihood(start_filters=start_filters)
+    config = dict(ckpt.get("hyper_parameters") or {})
+    if config:
+        model = build_model({**config, "start_filters": start_filters})
+    else:
+        model = TornadoLikelihood(start_filters=start_filters)
     model.load_state_dict(state, strict=False)  # normalizer buffers are rebuilt in __init__
-    return model.to(device).eval(), start_filters
+    return model.to(device).eval(), start_filters, config.get("n_frames", 1)
+
+
+def frames_for(x, n_frames, loaded_frames):
+    """The last n_frames of a batch loaded with loaded_frames frames (1 drops the time axis)."""
+    if loaded_frames == 1:
+        return x
+    frame_keys = set(ALL_VARIABLES) | {"range_folded_mask"}
+    out = dict(x)
+    for k in frame_keys & set(x):
+        out[k] = x[k][:, -1] if n_frames == 1 else x[k][:, -n_frames:]
+    return out
 
 
 def scores(probs, labels):
@@ -150,10 +169,11 @@ def main():
     args = ap.parse_args()
 
     members, groups = parse_checkpoints(args.checkpoints)
-    models = {}
+    models, frames = {}, {}
     for name, path in members.items():
-        models[name], width = load_model(path, args.device)
-        print(f"{name}: {path} (start_filters={width})")
+        models[name], width, frames[name] = load_model(path, args.device)
+        print(f"{name}: {path} (start_filters={width}, n_frames={frames[name]})")
+    loaded_frames = max(frames.values())  # one loader; each model takes the frames it needs
 
     loader = TornadoDataLoader().get_dataloader(
         args.data_root,
@@ -163,6 +183,7 @@ def main():
         workers=args.workers,
         tilt_last=False,  # the model expects [batch, tilt, az, rng]
         cache_dir=args.cache_dir,
+        n_frames=loaded_frames,
     )
     probs = {name: [] for name in models}
     labels, category = [], []
@@ -176,7 +197,9 @@ def main():
                 if torch.is_tensor(v)
             }
             for name, model in models.items():
-                z = model(x).amax(dim=(1, 2, 3))  # global max pool, as LightningWrapper does
+                z = model(frames_for(x, frames[name], loaded_frames)).amax(
+                    dim=(1, 2, 3)
+                )  # global max pool, as LightningWrapper does
                 probs[name].append(torch.sigmoid(2 * z).cpu().numpy())  # softmax([-z, z])[1]
     labels, category = np.concatenate(labels), np.concatenate(category)
     probs = {k: np.concatenate(v) for k, v in probs.items()}

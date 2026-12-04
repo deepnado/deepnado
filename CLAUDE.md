@@ -30,10 +30,26 @@ this machine. Use them for test runs, and put every new config there too (not in
 - `config/config.json`: 15 epochs on 2020 (validated on test 2020), batch size 2. Dev run, MLflow
   experiment `dev`.
 - `config/e2e_config.json`: quick end-to-end check, 2 epochs on 2020 (validated on test 2020).
+- `config/attention_e2e_config.json`: quick check of the temporal CNN + transformer (4 frames,
+  batch 16 × `accumulate_grad_batches` 2, v4's hyperparameters), 2 epochs on train 2020 with 10%
+  held out, GPU 0 only, MLflow experiment `e2e`. Test runs of the temporal code go to `e2e`; real
+  temporal runs (the `config/temporal/` series) go to the `temporal` experiment. On 2026-12-04
+  every other run was purged (`mlflow gc` on mnemosyne, after a database backup in
+  `~/backups/` there); only `baseline` (v4 and its seeds) holds runs, and `e2e` is empty. An
+  experiment that is deleted but not purged makes training fail with `RESOURCE_ALREADY_EXISTS`.
+- `config/attention_e2e_control_1f.json`: the same check with `n_frames` 1 (baseline model, batch
+  32) on GPU 1, as a control.
+- `config/temporal/tN_<description>.json`: the temporal full runs, same rules as `config/baseline/`
+  (never edit after a run, `job_name` = file name, index and results in its README), MLflow
+  experiment `temporal`. Numbered in run order, not by the experiment plan's draft names: the first
+  is `t1_attention_4f_10ep.json` (v4 + 4 frames + the CNN + transformer, batch 16 × accumulate 2, 10 epochs instead of 12 by the
+  user's choice for a first run).
 - `config/large_e2e_config.json`: larger run, 8 epochs on train 2016–2020, validated on test
   2021–2022 (~4 min/epoch on the 6 GPUs).
-- `config/versions/vN_<description>.json`: the full runs, one file per version (v1, v2, ...), with
-  an index and results table in `config/versions/README.md`. Each trains on the train split for
+- `config/baseline/vN_<description>.json`: the single-frame baseline's full runs (the folder was
+  `config/versions/` until 2026-12-04, so older notes, MLflow runs and the baseline PDF use that
+  path), one file per version (v1, v2, ...), with
+  an index and results table in `config/baseline/README.md`. Each trains on the train split for
   2013–2022 with 10% of storm episodes held out for validation (`val_fraction`), then scores the
   best checkpoint on the whole test split, 2013–2022; their `test_*` metrics are the unbiased ones
   to report. **Never edit a version after it has run**: any change, however small, is a new file
@@ -47,7 +63,7 @@ All of them use the MLflow server in their `mlflow_tracking_uri` (with artifacts
 at `mlflow_s3_endpoint_url`) and the sample cache at
 `/opt/tornet_cache` (train and test, all years 2013–2022, are built; owner `reedjo`, group
 `homegroup`, like `/opt/tornet_data`). It moved there from the home directory on 2026-12-03, and
-every config (including `config/versions/`, a recorded path-only exception) now names
+every config (including `config/baseline/`, a recorded path-only exception) now names
 `/opt/tornet_cache`. A symlink at the old location remains for old commands and MLflow params
 that still show that path. A config that uses other
 years needs those years cached first (`deepnado-cache`, see Commands). Run from the repo root so
@@ -73,15 +89,23 @@ uploaded to MLflow). `config/` is version controlled; `logs/` is gitignored.
   uncompressed float16 memmap cache of the last frame of each sample, one
   `<cache_dir>/<split>/<year>/` directory each (`--frames 4` / `build_prev_year` also writes frames
   1–3 beside it as `radar_prev.npy`, `mask_prev.npy`, `meta_prev.npz` and `PREV_COMPLETE`, without
-  touching the last-frame files; nothing reads them yet); it returns the same dict as `TornadoDataset`. `loader.TornadoDataLoader.get_dataloader` chains the transforms
-  numpy→torch → drop the time dimension → add coordinates (r, 1/r) → optional azimuth-shift augmentation → split into (x, y) → optional
+  touching the last-frame files; `CachedTornadoDataset(n_frames=...)` reads them, and needs
+  `PREV_COMPLETE`); it returns the same dict as `TornadoDataset`. `loader.TornadoDataLoader.get_dataloader` chains the transforms
+  numpy→torch → drop the time dimension (`n_frames` 1) or `keep_frames` (more: radar and mask stay
+  `[time, tilt, az, rng]`, label and metadata take the last frame's) → add coordinates (r, 1/r; one set for all frames) → optional azimuth-shift augmentation → split into (x, y) → optional
   sample weights, then wraps everything in a torch `DataLoader` (persistent workers, pinned memory).
   Passing `cache_dir` swaps in `CachedTornadoDataset`. Transforms that take arguments are
   classes rather than closures so they can be pickled for worker processes.
 - `models/baseline.py`: `TornadoLikelihood` is a stack of VGG-style blocks built from `CoordConv2D`
-  layers, and it outputs a 1-channel likelihood map. `models/coordconv.py` is copied verbatim from
+  layers, and it outputs a 1-channel likelihood map. `forward` = `stack_inputs` → `encode(x, c,
+  upto_block)` → `decode(x, c, from_block)`, so temporal models reuse the blocks.
+  `models/temporal.py`: `AttentionFusion(TornadoLikelihood)`, the CNN + transformer (`n_frames` > 1,
+  `temporal.fusion: "attention"`, the only fusion implemented): blocks 1–3 per frame with shared
+  weights, a pre-norm `TransformerEncoder` over all frames' block-3 tokens plus a learned time
+  embedding, then the latest frame's tokens through block 4 and the head (`[B, 1, 8, 15]`). `models/coordconv.py` is copied verbatim from
   mit-ll/tornet (it keeps the MIT notice and has per-file flake8 ignores), so don't restyle it.
-- `trainer.py`: `LightningWrapper` max-pools the likelihood map into logits, turns them into
+- `trainer.py`: `build_model(config)` picks `TornadoLikelihood` (1 frame) or the temporal arm;
+  `LightningWrapper` saves the config as `hyper_parameters` in checkpoints (not to the loggers) and max-pools the likelihood map into logits, turns them into
   2-class logits `[-z, z]`, and applies the configured loss. The `w*` sample weights scale the
   training loss as `mean(w * loss)` (cce only; validation is unweighted). The optimizer is AdamW. The
   LR schedule is a per-step `LambdaLR`: `exponential` (default), `lr * lr_decay_rate ** (step /
@@ -102,14 +126,18 @@ uploaded to MLflow). `config/` is version controlled; `logs/` is gitignored.
   epoch, its gap and `gap_limit_met` in MLflow (`report_best_checkpoint`), and, if `test_years` is set,
   runs `trainer.test(ckpt_path="best")` on the test split (`test_*` metrics). With `val_fraction`
   set, validation comes from held-out train-split episodes instead of the test split. `validate_log_config` asserts that the
-  JSON config is well formed. `train()` logs only to MLflow (TensorBoard was dropped): metrics,
+  JSON config is well formed, including `n_frames` (1–4) and the nested `temporal` block (required
+  with `n_frames` > 1, an error with 1, no unknown keys; it fills in the `attention_*` defaults).
+  MLflow params flatten it as `temporal.<key>` (`flatten_params`). `accumulate_grad_batches` goes
+  to the Lightning `Trainer`. `train()` logs only to MLflow (TensorBoard was dropped): metrics,
   the config as params, and, with `mlflow_log_checkpoints` (default on), the best and last
   checkpoints as artifacts. `validation_step`/`test_step` return `{"loss", "probs", "maps"}` for
   the visuals callback.
 - `visuals.py`: `MlflowVisuals` (a Lightning callback, on unless `log_visuals` is false) collects
   per-sample probabilities during validation/test, gathers them across DDP ranks, and on rank 0
   logs charts (PR/ROC, score histograms by category, recall by EF, calibration, confusion) and
-  polar radar images (worst false alarms/misses, a fixed validation gallery) with
+  polar radar images (worst false alarms/misses, a fixed validation gallery; the latest frame for
+  multi-frame batches) with
   `MlflowClient.log_image(key=..., step=epoch)`. Figures use matplotlib's object API (no pyplot).
 - `plotting/`: polar radar plots (`plot.py`), with colormaps in `legacy.py` and `cmaps.pkl`.
 - `common/constants.py`: radar variable names, `CHANNEL_MIN_MAX` normalization ranges, and the log
@@ -118,12 +146,14 @@ uploaded to MLflow). `config/` is version controlled; `logs/` is gitignored.
   the test split with the TorNet paper's metrics and views (AUC, AUC-PD, best CSI and ACC, for all
   nulls / random / warnings vs. confirmed) to compare with the paper's Table 2. Checkpoints given
   one NAME (repeated, or `NAME='<glob>'`) form a group, summarized as mean ± sample std next to the
-  paper's 5-seed CNN numbers (`PAPER_CNN`); `--out` also records each checkpoint's path.
+  paper's 5-seed CNN numbers (`PAPER_CNN`); `--out` also records each checkpoint's path. It rebuilds
+  each model from the checkpoint's `hyper_parameters` (older checkpoints are baselines), loads the
+  most frames any model needs, and gives each model its last `n_frames`.
   `verify_cache.py` checks a 4-frame cache against its metadata and the `.nc`
   files (run it after `deepnado-cache --frames 4`; the full check on 2026-12-03 found no problems).
   `baseline_report.py` (needs the `report` extra) turns a seed group's compare output plus the
   seeds' MLflow histories into a self-contained PDF (no MLflow links or server settings in it):
-  setup, differences from the paper, the version history from `config/versions/README.md`, the
+  setup, differences from the paper, the version history from `config/baseline/README.md`, the
   seed runs, and the comparison table with Welch's t-test p-values. The baseline report lives in
   `docs/baseline/`. The paper's PDF is in `docs/references/`.
 
@@ -182,16 +212,18 @@ uploaded to MLflow). `config/` is version controlled; `logs/` is gitignored.
   `cache_dir` for real runs. Cache year directories are keyed by the catalog's `start_time` year
   (the same year `query_catalog` selects on), not the year in the file's path: 2 samples start on
   2021-12-31 but live in `train/2022/`, and `CachedTornadoDataset` looks them up in `train/2021`.
-  Training reads only the last frame (`n_frames=1`); the cache indexes samples by
+  Training reads only the last frame unless `n_frames` > 1; the cache indexes samples by
   their path relative to the data root, and doesn't track changes to the reader: rebuild it (delete
   the year directory) if `_read_file` changes what it returns. A year directory without its
   `COMPLETE` marker counts as missing.
 - Clean up between runs: disk space is tight (the 4-frame temporal cache leaves ~85 GB free on the
   1 TB drive). After a run's MLflow upload and test pass finish, delete its local
   `logs/<job_name>/<run id>/checkpoints/` (the best and last checkpoints are on MLflow), unless
-  `scripts/compare_tornet.py` still needs them locally. Keep the old 64-filter series' checkpoints
-  (`logs/v7_*`–`v11_*`, `logs/full_*`): their MLflow runs were deleted, so the local files may be
-  the only copies. Check `df -h /` before starting a run.
+  `scripts/compare_tornet.py` still needs them locally. Keep the v4 seed group: on 2026-12-04 every
+  other MLflow run and local log was wiped at the user's request, leaving only v4 and its seeds 1–5
+  (MLflow experiment `baseline`, checkpoints in `logs/v4_dropout0.1*/`, scored test output in
+  `logs/compare/v4_seeds.*`). They are the temporal model's comparison group; losing them means
+  re-running the seeds (~7 h). Check `df -h /` before starting a run.
 - Start long runs with `scripts/run_detached.sh <name> deepnado -v -c <config>` (log in
   `logs/runs/`, survives the session ending) and `scripts/gpu_telemetry.sh` (GPU and system health in
   `logs/telemetry/`). A Claude Code background shell dies with the session, and `/tmp` is cleared
@@ -202,9 +234,22 @@ uploaded to MLflow). `config/` is version controlled; `logs/` is gitignored.
 - `torch` is pinned to 2.7.1: newer builds drop sm_61, and the dev machine trains on mixed GTX
   1080/1070 (Pascal) GPUs with DDP. Don't bump it without checking Pascal support.
 - `.dnrc` and `output.txt` are local files. `.dnrc` is gitignored, so never commit either one.
+- `.mnemosyne` (gitignored, mode 600) holds the SSH login for mnemosyne, the MLflow/MinIO host, as
+  `user: ...` / `pass: ...` lines. Never commit or print it. There is no `sshpass`: log in with
+  `SSH_ASKPASS` pointing at a helper that prints the `pass:` value, plus `SSH_ASKPASS_REQUIRE=force`.
+  MLflow runs there in Docker (containers `mlflow`, `mlflow_db` MySQL 8.4, `mlflow_s3` MinIO).
+  Deleting a run in the UI or API only trashes it. To purge, back up the database first
+  (`mysqldump` in `mlflow_db`, to `~/backups/`), then run `mlflow gc --backend-store-uri <uri>` inside
+  `mlflow`, with `MLFLOW_TRACKING_URI=http://localhost:5555` set (3.18 requires it) and the URI taken
+  from the server's own command line, never typed out.
 
 ## Conventions
 
+- The final paper (the temporal model's write-up) must look like an academic paper, styled after
+  the TorNet reference paper in `docs/references/aies-AIES-D-24-0006.1.pdf` (AMS AIES journal
+  format: title block, abstract, numbered sections, numbered figures and tables with captions,
+  references). This is the user's requirement. The plain baseline report from
+  `scripts/baseline_report.py` is not that format.
 - Keep the docs up to date. Any change to behaviour, config keys, commands, file layout or
   dependencies must update `README.md` (including its "Repository layout" tree) and this file in the
   same change. Docs that no longer match the code count as a bug.
@@ -214,8 +259,9 @@ uploaded to MLflow). `config/` is version controlled; `logs/` is gitignored.
   `docs/hardware/` describes the training machines (`test-rig.md`: inventory, GPU power caps,
   thermals, memory). `docs/temporal_model/` is the design of the planned 4-frame model
   (architectures, changes to the baseline, new config keys, hardware fit, experiment plan with a
-  planned `config/temporal/` series and MLflow experiment `temporal`); nothing in it is implemented
-  yet, so mark it done there as pieces land. Keep them up
+  planned `config/temporal/` series and MLflow experiment `temporal`). Only the multi-frame data
+  path and the attention arm are implemented (2026-12-04); pieces are marked "(done)" there as they
+  land. Keep them up
   to date in the same change too: update the affected pages, their Mermaid diagrams, the config
   reference in `docs/06-operations.md`, and the known-issues table in
   `docs/07-decisions-and-known-issues.md` (remove an entry when it is fixed, add one when you find a

@@ -300,8 +300,8 @@ class MlflowVisuals(pl.Callback):
         self._ef.append(x["ef_number"].reshape(-1).cpu().long())
 
         cand = {
-            "DBZ": x["DBZ"][:, 0].detach().float().cpu(),  # lowest tilt
-            "VEL": x["VEL"][:, 0].detach().float().cpu(),
+            "DBZ": _lowest_tilt(x["DBZ"], batched=True).detach().float().cpu(),
+            "VEL": _lowest_tilt(x["VEL"], batched=True).detach().float().cpu(),
             "maps": outputs["maps"][:, 0].detach().float().cpu(),
             "prob": probs,
             "label": labels,
@@ -397,8 +397,8 @@ class MlflowVisuals(pl.Callback):
             k: torch.stack([torch.as_tensor(x[k]).reshape(()) for x in self._gallery]).double()
             for k in META_KEYS
         }
-        w["DBZ"] = torch.stack([x["DBZ"][0] for x in self._gallery])
-        w["VEL"] = torch.stack([x["VEL"][0] for x in self._gallery])
+        w["DBZ"] = torch.stack([_lowest_tilt(x["DBZ"], batched=False) for x in self._gallery])
+        w["VEL"] = torch.stack([_lowest_tilt(x["VEL"], batched=False) for x in self._gallery])
         w["maps"] = maps
         w["prob"] = torch.sigmoid(2 * maps.amax(dim=(1, 2)))
         w["label"] = torch.stack([torch.as_tensor(x["label"]).reshape(()) for x in self._gallery])
@@ -406,6 +406,16 @@ class MlflowVisuals(pl.Callback):
 
 
 # --- helpers ----------------------------------------------------------------------------------
+
+
+def _lowest_tilt(x: torch.Tensor, batched: bool) -> torch.Tensor:
+    """
+    The lowest tilt of the latest frame, [batch, az, rng] (or [az, rng] for one sample), from
+    [batch, tilt, az, rng] or, with several frames, [batch, time, tilt, az, rng].
+    """
+    if x.dim() == 4 + int(batched):  # has a time axis: take the latest frame
+        x = x[:, -1] if batched else x[-1]
+    return x[:, 0] if batched else x[0]
 
 
 def _concat(a: Optional[Dict], b: Dict) -> Dict:

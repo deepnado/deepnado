@@ -51,7 +51,8 @@ pipeline end to end and gives a first signal.
 | `t6_attention_4f` | CNN + transformer, full attention after block 3, batch 16 × 2 | ~5 h 50 |
 | `t7_late_b2_4f` (optional) | late fusion, `temporal.fusion_block: 2` | ~2 h 50 |
 
-`t6` is read against `t3` (same encoder, same fusion point): the difference is attention vs.
+(Draft names. The configs are numbered in the order they run: the attention arm, implemented
+first, is `config/temporal/t1_attention_4f_10ep.json`.) `t6` is read against `t3` (same encoder, same fusion point): the difference is attention vs.
 concatenation. `t7` runs only if late fusion leads, to see whether combining earlier or later matters. One seed
 can't separate arms closer than ~0.008 AUCPR (v4's seed spread); arms within that of the leader go
 forward to Phase 4 as a pair.
@@ -89,8 +90,10 @@ Then one combined run with the kept features (`t13_...`). Time: ~10–16 h.
    between the two groups at the same label, which would point to the small train-split link
    between repeats and tornado labels described in
    [hyperparameters](04-training-features-and-hyperparameters.md#frame-dropout).
-5. A PDF report in `docs/temporal_model/`, built like `scripts/baseline_report.py` (Welch's t-test
-   p-values against v4 and the paper).
+5. The paper, as an academic-style PDF in `docs/temporal_model/`, laid out like the TorNet
+   reference paper (`docs/references/aies-AIES-D-24-0006.1.pdf`: title block, abstract, numbered
+   sections, captioned figures and tables, references), with Welch's t-test p-values against v4
+   and the paper. `scripts/baseline_report.py` can supply the numbers, not the layout.
 6. **Prior-work check** right before writing: repeat the 2026-12-01 search and read the Lincoln
    Lab AMS 2025 abstract ("Utilizing Deep Neural Networks for Short-Term Tornado Prediction and
    Detection using Multi-Modal Datasets") before claiming that no one has used TorNet's frames.

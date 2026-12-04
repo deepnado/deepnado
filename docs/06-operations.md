@@ -70,7 +70,7 @@ SSH (or Claude Code) session that launched it, and record GPU telemetry alongsid
 
 ```bash
 scripts/gpu_telemetry.sh                                     # GPU and system health every 10 s → logs/telemetry/
-scripts/run_detached.sh v1 deepnado -v -c config/versions/v1_48filters_lr3e-4_12ep.json
+scripts/run_detached.sh v1 deepnado -v -c config/baseline/v1_48filters_lr3e-4_12ep.json
 tail -f logs/runs/full-*.log                                 # last line is exit=N when done
 scripts/gpu_telemetry.sh stop
 ```
@@ -83,7 +83,7 @@ the config's `seed` and appends `_seed<N>` to `job_name`, so each repeat gets it
 checkpoint directory:
 
 ```bash
-scripts/run_detached.sh seeds bash -c 'for s in 1 2 3 4 5; do deepnado -v -c config/versions/vN_<description>.json -s $s; done'
+scripts/run_detached.sh seeds bash -c 'for s in 1 2 3 4 5; do deepnado -v -c config/baseline/vN_<description>.json -s $s; done'
 python scripts/compare_tornet.py -d /opt/tornet_data --cache-dir /opt/tornet_cache \
     --out logs/compare/seeds base='logs/<job_name>_seed*/*/checkpoints/best-*.ckpt'
 ```
@@ -96,7 +96,7 @@ seed's training curves, and the comparison with significance tests), install the
 and run:
 
 ```bash
-python scripts/baseline_report.py -c config/versions/vN_<description>.json \
+python scripts/baseline_report.py -c config/baseline/vN_<description>.json \
     --compare logs/compare/seeds --group base -o docs/baseline/baseline-report.pdf
 ```
 
@@ -112,8 +112,8 @@ its own, logging into the same MLflow run (`MLFlowLogger(run_id=…)` then `trai
 ## Configs in this repo
 
 Configs for this machine live in `config/` at the repo root (version-controlled). Full training
-runs are versioned in `config/versions/` as `vN_<description>.json`, one file per run, with an index
-and results table in [`config/versions/README.md`](../config/versions/README.md). A version is never
+runs are versioned in `config/baseline/` as `vN_<description>.json`, one file per run, with an index
+and results table in [`config/baseline/README.md`](../config/baseline/README.md). A version is never
 edited after it has run: a change is a new file with the next number, its `job_name` set to the file
 name.
 
@@ -121,8 +121,11 @@ name.
 | --- | --- |
 | `config/config.json` | Dev run: 15 epochs on 2020, batch size 2, MLflow experiment `dev` |
 | `config/e2e_config.json` | Quick end-to-end check: 2 epochs on 2020 |
+| `config/attention_e2e_config.json` | Quick temporal check: CNN + transformer, 4 frames, 2 epochs on train 2020 with 10% held out, GPU 0 only, MLflow experiment `e2e` (real temporal runs use `temporal`) |
+| `config/attention_e2e_control_1f.json` | The same check with `n_frames` 1 (the baseline model, batch 32), GPU 1, MLflow experiment `e2e`: a control for the attention check |
 | `config/large_e2e_config.json` | 8 epochs on train 2016–2020, validated on test 2021–2022 (~4 min/epoch on 6 GPUs) |
-| `config/versions/vN_<description>.json` | Full runs: train 2013–2022 with 10% of episodes held out for validation, best checkpoint tested on test 2013–2022. One file per version; see its README |
+| `config/baseline/vN_<description>.json` | Full runs: train 2013–2022 with 10% of episodes held out for validation, best checkpoint tested on test 2013–2022. One file per version; see its README |
+| `config/temporal/tN_<description>.json` | Temporal full runs: as the baseline's, with `n_frames` and a `temporal` block, MLflow experiment `temporal`. Same never-edit rule; index in its README |
 | `src/deepnado/config/example_train_config.json` | Packaged example to copy from |
 
 ## Training config reference
@@ -153,6 +156,13 @@ name.
 | `head` | yes | `"maxpool"` | Validated only; see known issues |
 | `wN`, `w0`, `w1`, `w2`, `wW` | yes | float | Sample weights for null, EF0, EF1, EF2+, warning |
 | `cache_dir` | no | path | Read from the `deepnado-cache` cache |
+| `n_frames` | no (default 1) | int, 1–4 | Radar frames per sample, ending with the latest. 1 is the baseline; more need a `temporal` block and, with `cache_dir`, the earlier frames cached (`--frames 4`) |
+| `temporal` | with `n_frames` > 1 only | object | Temporal model settings, below. An error with `n_frames` 1. Logged to MLflow as `temporal.<key>` |
+| `temporal.fusion` | yes, in `temporal` | `"attention"` | How frames are combined. Only the CNN + transformer is implemented (`early`, `late`, `conv3d`, `convlstm` are designed, not built) |
+| `temporal.attention_layers` | no (default 2) | int ≥ 1 | Transformer encoder layers |
+| `temporal.attention_heads` | no (default 4) | int dividing 4 × `start_filters` | Attention heads |
+| `temporal.attention_dropout` | no (default 0.1) | 0 ≤ x < 1 | Dropout inside the transformer |
+| `accumulate_grad_batches` | no (default 1) | int ≥ 1 | Batches per weight update; with a halved `batch_size`, keeps the samples per update when memory is short |
 | `mlflow_name` | yes | str | MLflow experiment name |
 | `job_name` | yes | non-empty str | MLflow run name and checkpoint subdirectory |
 | `log_dir` | yes | path | Local checkpoint root |
@@ -183,6 +193,8 @@ copies of both checkpoints. `logs/`, `mlflow.db` and `mlruns/` are gitignored.
 | `AttributeError: … _training_config_path` | Ran `deepnado` without `-c` | Always pass `-c` |
 | `ValueError: No train samples for years=…` | Wrong data root, or the bundled sample data (test 2020 only) | Check `.dnrc` / `-d` |
 | `FileNotFoundError: No complete cache for …` | Year not cached, or build interrupted | Run the `deepnado-cache` command in the message |
+| `FileNotFoundError: No earlier frames cached for …` | `n_frames` > 1, but the year has no frames 1–3 | Run the `deepnado-cache … --frames 4` command in the message |
+| `RESOURCE_ALREADY_EXISTS: Experiment(name=…)` | The config's `mlflow_name` names an experiment deleted on the server | Restore it in the MLflow UI, or use another `mlflow_name` |
 | `KeyError: … is not in the cache` | Catalog changed since the cache was built | Delete that year's cache directory and rebuild |
 | AUC stuck at 0.5 | Tilt-last layout fed to the model | Use `tilt_last=False` wherever data reaches the model |
 | GPUs underused, CPU at 100% | zlib decompression | Set `cache_dir` |
@@ -213,6 +225,7 @@ pre-commit install                      # runs both on commit
 | `test_visuals.py` | Charts and radar images render (including edge cases); worst-case selection and DDP padding |
 | `test_baseline.py` | Same-padding max pool downsamples; model uses channels-first layout |
 | `test_trainer.py` | Final batch of size 1, sample-weighted loss, per-step LR decay |
+| `test_temporal.py` | CNN + transformer shapes and frame use; 1 frame still builds the baseline; temporal config rules; multi-frame loader and cache match the `.nc` files; the azimuth shift moves all frames alike; a fit with gradient accumulation; `compare_tornet.py` rebuilds temporal checkpoints |
 | `test_version.py` | Package version string |
 
 ### Extending

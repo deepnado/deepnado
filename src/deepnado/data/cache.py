@@ -244,9 +244,11 @@ def build_year(data_root: str, cache_dir: str, split: str, year: int, workers: i
 
 class CachedTornadoDataset(Dataset):
     """
-    Drop-in replacement for TornadoDataset (n_frames=1) that reads from a cache built by
-    build_year. Returns the same dict (same keys, dtypes and shapes, float32 radar values) so
-    the loader transforms and the model are unchanged.
+    Drop-in replacement for TornadoDataset that reads from a cache built by build_year. Returns
+    the same dict (same keys, dtypes and shapes, float32 radar values) so the loader transforms
+    and the model are unchanged. n_frames > 1 also reads the earlier frames written by
+    build_prev_year (deepnado-cache --frames 4): radar and mask become [n_frames, ...], and label
+    and time hold every frame's value, as TornadoDataset(n_frames=...) returns them.
     """
 
     def __init__(
@@ -257,13 +259,18 @@ class CachedTornadoDataset(Dataset):
         variables: List[str] = constants.ALL_VARIABLES,
         tilt_last: bool = True,
         transform: Callable = None,
+        n_frames: int = 1,
     ):
+        if not 1 <= n_frames <= N_FRAMES:
+            raise ValueError(f"n_frames must be in [1, {N_FRAMES}], got {n_frames}")
+        self.n_frames = n_frames
         self.cache_dir = cache_dir
         self.variables = list(variables)
         self.tilt_last = tilt_last
         self.transform = transform
         self._meta = {}  # year dir -> metadata dict
-        self._arrays = {}  # year dir -> (radar, mask) memmaps, opened lazily in each worker
+        self._arrays = {}  # year dir -> (radar, mask[, radar_prev, mask_prev]) memmaps, lazily
+        self._frames = {}  # year dir -> {"frame_labels", "frame_times"} (n_frames > 1 only)
         index = {}  # year dir -> {relative filename: row}
         split_years = _catalog_split_years(data_root)
 
@@ -281,6 +288,8 @@ class CachedTornadoDataset(Dataset):
                     )
                 with np.load(os.path.join(ydir, "meta.npz")) as z:
                     meta = {k: z[k] for k in z.files}
+                if n_frames > 1:
+                    self._frames[ydir] = _load_prev_meta(ydir, meta, data_root, cache_dir)
                 cached_vars = list(meta["variables"])
                 self._var_idx = [cached_vars.index(v) for v in self.variables]
                 self._meta[ydir] = meta
@@ -294,10 +303,10 @@ class CachedTornadoDataset(Dataset):
 
     def _open(self, ydir):
         if ydir not in self._arrays:
-            self._arrays[ydir] = (
-                np.load(os.path.join(ydir, "radar.npy"), mmap_mode="r"),
-                np.load(os.path.join(ydir, "mask.npy"), mmap_mode="r"),
-            )
+            names = ["radar.npy", "mask.npy"]
+            if self.n_frames > 1:
+                names += ["radar_prev.npy", "mask_prev.npy"]
+            self._arrays[ydir] = tuple(np.load(os.path.join(ydir, n), mmap_mode="r") for n in names)
         return self._arrays[ydir]
 
     def __getstate__(self):  # don't pickle open memmaps into DataLoader workers
@@ -307,19 +316,46 @@ class CachedTornadoDataset(Dataset):
 
     def __getitem__(self, index: int) -> Dict[str, np.ndarray]:
         ydir, i = self.items[index]
-        radar, mask = self._open(ydir)
-        sample = np.asarray(radar[i]).astype(np.float32)  # [n_vars, tilt, az, rng]
-        data = {v: sample[vi][None] for v, vi in zip(self.variables, self._var_idx)}
-        data["range_folded_mask"] = np.asarray(mask[i]).astype(np.float32)[None]
+        arrays = self._open(ydir)
+        radar = np.asarray(arrays[0][i])[None]  # [1, n_vars, tilt, az, rng]
+        mask = np.asarray(arrays[1][i])[None]  # [1, tilt, az, rng]
+        if self.n_frames > 1:
+            # Earlier frames, oldest first; slicing the row reads only the frames needed.
+            prev = slice(N_FRAMES - self.n_frames, None)
+            radar = np.concatenate([np.asarray(arrays[2][i, prev]), radar])
+            mask = np.concatenate([np.asarray(arrays[3][i, prev]), mask])
+        radar = radar.astype(np.float32)  # [time, n_vars, tilt, az, rng]
+        data = {v: radar[:, vi] for v, vi in zip(self.variables, self._var_idx)}
+        data["range_folded_mask"] = mask.astype(np.float32)
         meta = self._meta[ydir]
         for k in META_KEYS:
             data[k] = meta[k][i].copy()
+        if self.n_frames > 1:
+            frames = self._frames[ydir]
+            data["label"] = frames["frame_labels"][i, -self.n_frames :].astype(data["label"].dtype)
+            data["time"] = frames["frame_times"][i, -self.n_frames :].astype(data["time"].dtype)
         if self.tilt_last:  # [time, tilt, az, rng] -> [time, az, rng, tilt]
             for v in self.variables + ["range_folded_mask"]:
                 data[v] = np.transpose(data[v], (0, 2, 3, 1))
         if self.transform:
             data = self.transform(data)
         return data
+
+
+def _load_prev_meta(ydir: str, meta: Dict, data_root: str, cache_dir: str) -> Dict:
+    """Per-frame labels and times of a year's earlier-frame cache, checked against meta.npz."""
+    if not os.path.exists(os.path.join(ydir, "PREV_COMPLETE")):
+        split, year = ydir.split(os.sep)[-2:]
+        raise FileNotFoundError(
+            f"No earlier frames cached for {split}/{year} in {cache_dir}. Build them with: "
+            f"deepnado-cache -d {data_root} -o {cache_dir} --split {split} --years {year} "
+            f"--frames {N_FRAMES}"
+        )
+    with np.load(os.path.join(ydir, "meta_prev.npz")) as z:
+        prev = {k: z[k] for k in z.files}
+    if list(prev["filenames"]) != list(meta["filenames"]):
+        raise ValueError(f"meta_prev.npz rows don't match meta.npz in {ydir}; rebuild it.")
+    return {"frame_labels": prev["frame_labels"], "frame_times": prev["frame_times"]}
 
 
 # --- CLI --------------------------------------------------------------------------------------

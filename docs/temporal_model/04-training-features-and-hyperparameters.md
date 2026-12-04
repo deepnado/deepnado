@@ -39,7 +39,7 @@ level: at 1 the model *is* the baseline, and there is nothing temporal to config
 
 | Key | Type | Default | Values to try | What it does |
 | --- | --- | --- | --- | --- |
-| `temporal.fusion` | str | `"early"` | `early`, `late`, `conv3d`, `convlstm`, `attention` | Where and how frames are combined ([Architectures](03-architectures.md)). |
+| `temporal.fusion` | str | required | `early`, `late`, `conv3d`, `convlstm`, `attention` | Where and how frames are combined ([Architectures](03-architectures.md)). Only `attention` is implemented; until the others are, it has no default and must be given. |
 | `temporal.fusion_block` | int | `3` | 2, 3, (4) | `late` only: combine after this block. |
 | `temporal.attention_layers` | int | `2` | 2 (1, 4 only if attention wins) | `attention` only: transformer encoder layers. |
 | `temporal.attention_heads` | int | `4` | 4 | `attention` only: attention heads (192 / 4 = 48 numbers per head). |
@@ -52,7 +52,8 @@ level: at 1 the model *is* the baseline, and there is nothing temporal to config
 
 - A `temporal` block with `n_frames: 1` is an **error**, not silently ignored: a config that looks
   temporal but trains the baseline would be a confusing mistake to find later.
-- `n_frames` > 1 without a `temporal` block uses the defaults above (early fusion, no extras).
+- `n_frames` > 1 needs a `temporal` block naming its `fusion` (implemented: `attention`); the
+  other keys take the defaults above.
 - Unknown keys inside `temporal` are an error (catches typos such as `fusion_blocks`).
 - `fusion_block` with a fusion other than `late`, `difference_channels` with one other than
   `early`, or an `attention_*` key with one other than `attention`, is an error.

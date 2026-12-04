@@ -22,7 +22,7 @@ and the temporal work below.
 ## The runs
 
 The configs and their results are listed in
-[`config/versions/README.md`](../config/versions/README.md), and every run is in the MLflow
+[`config/baseline/README.md`](../config/baseline/README.md), and every run is in the MLflow
 experiment `baseline`.
 
 | Version | Change | Epochs run | Chosen epoch, gap | Test AUCPR | Result |
@@ -56,7 +56,7 @@ go lower at 12 epochs.
 v4 was re-run with seeds 1–5 to compare like-for-like with the paper's 5-seed mean. The full
 write-up, with charts and per-epoch histories, is
 [`baseline/baseline-report.pdf`](baseline/baseline-report.pdf); the per-seed rows are in
-[`config/versions/README.md`](../config/versions/README.md#seed-runs).
+[`config/baseline/README.md`](../config/baseline/README.md#seed-runs).
 
 - **All 5 trained the full 12 epochs** and chose a checkpoint within the gap limit. In seeds 1 and 5
   the gap went over 0.05 in epochs 11–12 (the stop rule fired on the last epoch), so the checkpoint
