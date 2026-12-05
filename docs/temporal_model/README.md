@@ -2,7 +2,8 @@
 
 Design documents for the next model: one that sees all four TorNet radar frames of a sample (15
 minutes of a storm) instead of only the last one. **Status: partly implemented.** The
-multi-frame data path and the CNN + transformer arm (`temporal.fusion: "attention"`) exist (2026-12-04);
+multi-frame data path, the CNN + transformer arm (`temporal.fusion: "attention"`) and the (2+1)D
+convolution arm (`"conv3d"`) exist (2026-12-04);
 the other arms and the training extras below are still planned. Pieces marked **(done)** in these
 pages are in the code; everything else is planned, not present.
 
@@ -36,8 +37,8 @@ meant to be the paper's contribution.
 | Design (these pages) | Done 2026-12-03 |
 | Hardware benchmarks (Phase 0) | First numbers measured 2026-12-03 (single GPU, random inputs); full set to do |
 | Disk space for earlier frames | Done 2026-12-03: download tarballs removed; 87 GB free after the 4-frame cache |
-| Implementation | Cache side done (`build_prev_year`). 2026-12-04: multi-frame loading (`n_frames`), the CNN + transformer arm, `accumulate_grad_batches`, the `temporal` config block (`fusion`, `attention_*` only), `compare_tornet.py` support. Not started: early, late, (2+1)D, ConvLSTM; frame dropout, difference channels, aux loss, BatchNorm, `gpu_preprocess`; multi-frame radar images |
-| Runs | Not started |
+| Implementation | Cache side done (`build_prev_year`). 2026-12-04: multi-frame loading (`n_frames`), the CNN + transformer arm, `accumulate_grad_batches`, the `temporal` config block (`fusion`, `attention_*` only), `compare_tornet.py` support; then the (2+1)D convolution arm. Not started: early, late, ConvLSTM; frame dropout, difference channels, aux loss, BatchNorm, `gpu_preprocess`; multi-frame radar images |
+| Runs | t1 (attention, 10 epochs) done 2026-12-04: test AUCPR 0.555, gap 0.021; t2 ((2+1)D conv) running. See `config/temporal/README.md` |
 
 ## Glossary additions
 

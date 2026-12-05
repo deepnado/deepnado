@@ -43,7 +43,7 @@ this machine. Use them for test runs, and put every new config there too (not in
   (never edit after a run, `job_name` = file name, index and results in its README), MLflow
   experiment `temporal`. Numbered in run order, not by the experiment plan's draft names: the first
   is `t1_attention_4f_10ep.json` (v4 + 4 frames + the CNN + transformer, batch 16 × accumulate 2, 10 epochs instead of 12 by the
-  user's choice for a first run).
+  user's choice for a first run). `t2_conv3d_4f_10ep.json` is t1 with `temporal.fusion: "conv3d"`.
 - `config/large_e2e_config.json`: larger run, 8 epochs on train 2016–2020, validated on test
   2021–2022 (~4 min/epoch on the 6 GPUs).
 - `config/baseline/vN_<description>.json`: the single-frame baseline's full runs (the folder was
@@ -100,9 +100,14 @@ uploaded to MLflow). `config/` is version controlled; `logs/` is gitignored.
   layers, and it outputs a 1-channel likelihood map. `forward` = `stack_inputs` → `encode(x, c,
   upto_block)` → `decode(x, c, from_block)`, so temporal models reuse the blocks.
   `models/temporal.py`: `AttentionFusion(TornadoLikelihood)`, the CNN + transformer (`n_frames` > 1,
-  `temporal.fusion: "attention"`, the only fusion implemented): blocks 1–3 per frame with shared
+  `temporal.fusion: "attention"`): blocks 1–3 per frame with shared
   weights, a pre-norm `TransformerEncoder` over all frames' block-3 tokens plus a learned time
-  embedding, then the latest frame's tokens through block 4 and the head (`[B, 1, 8, 15]`). `models/coordconv.py` is copied verbatim from
+  embedding, then the latest frame's tokens through block 4 and the head (`[B, 1, 8, 15]`).
+  `Conv3dFusion(TornadoLikelihood)`, the (2+1)D convolution (`temporal.fusion: "conv3d"`, no other
+  keys): in blocks 1–2 each CoordConv layer runs per frame and is followed by a `Conv3d` (3, 1, 1)
+  across frames + ReLU, initialized to the identity; after block 2 a 1×1 conv merges the T maps;
+  blocks 3–4 and the head as the baseline. `trainer.FUSIONS` maps each fusion to the temporal keys
+  it accepts (others are an error). `models/coordconv.py` is copied verbatim from
   mit-ll/tornet (it keeps the MIT notice and has per-file flake8 ignores), so don't restyle it.
 - `trainer.py`: `build_model(config)` picks `TornadoLikelihood` (1 frame) or the temporal arm;
   `LightningWrapper` saves the config as `hyper_parameters` in checkpoints (not to the loggers) and max-pools the likelihood map into logits, turns them into
@@ -148,7 +153,10 @@ uploaded to MLflow). `config/` is version controlled; `logs/` is gitignored.
   one NAME (repeated, or `NAME='<glob>'`) form a group, summarized as mean ± sample std next to the
   paper's 5-seed CNN numbers (`PAPER_CNN`); `--out` also records each checkpoint's path. It rebuilds
   each model from the checkpoint's `hyper_parameters` (older checkpoints are baselines), loads the
-  most frames any model needs, and gives each model its last `n_frames`.
+  most frames any model needs, and gives each model its last `n_frames`. It splits the test set
+  across every GPU (`--devices`, one spawned process each, `score_shard`/`merge_shards` restore the
+  sample order), and lists single checkpoints next to the paper too. By the user's choice, temporal
+  runs are scored on their own against the paper (no v4 group re-scored alongside).
   `verify_cache.py` checks a 4-frame cache against its metadata and the `.nc`
   files (run it after `deepnado-cache --frames 4`; the full check on 2026-12-03 found no problems).
   `baseline_report.py` (needs the `report` extra) turns a seed group's compare output plus the
@@ -260,7 +268,7 @@ uploaded to MLflow). `config/` is version controlled; `logs/` is gitignored.
   thermals, memory). `docs/temporal_model/` is the design of the planned 4-frame model
   (architectures, changes to the baseline, new config keys, hardware fit, experiment plan with a
   planned `config/temporal/` series and MLflow experiment `temporal`). Only the multi-frame data
-  path and the attention arm are implemented (2026-12-04); pieces are marked "(done)" there as they
+  path, the attention arm and the (2+1)D conv arm are implemented (2026-12-04); pieces are marked "(done)" there as they
   land. Keep them up
   to date in the same change too: update the affected pages, their Mermaid diagrams, the config
   reference in `docs/06-operations.md`, and the known-issues table in

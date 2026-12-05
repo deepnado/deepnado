@@ -1,9 +1,46 @@
 # Appendix A: what if we trained on a MacBook Pro M5 Max?
 
+**Decision (2026-12-04): not used.** The benchmark below showed the Mac ~1.5–1.8× slower than the
+test rig on the CNN + transformer, so the user ruled it out; every temporal run, and the v4
+baseline it is compared with, stays on the rig. The rest of this page is kept as the record.
+
 A curiosity, not part of the plan: a MacBook Pro with an M5 Max and 64 GB of unified memory is
 available. Could it take some of the temporal runs? Written 2026-12-03 from Apple's published specs
-and the rig's measurements. **No benchmark on the Mac has been run**, so the speed comparison is a
-method plus a range, not a number.
+and the rig's measurements; **measured on the Mac on 2026-12-04** (next section).
+
+## Measured, 2026-12-04
+
+The Mac: M5 Max, 40-core GPU, 18 CPU cores, 64 GB, on AC power. PyTorch 2.8.0 with MPS, in a
+throwaway venv (`~/deepnado-bench` on the Mac), timing the repo's own models (commit `c152f0a`)
+with random inputs: forward + backward + AdamW, like the rig's numbers in
+[Hardware fit](05-hardware-fit.md#gpus-compute). Every operation ran on MPS with CPU fallback off.
+
+| Model | Batch | ms/step | Samples/s |
+| --- | --- | --- | --- |
+| Baseline, 1 frame, train | 32 | 90 | 355 |
+| Baseline, 1 frame, eval | 64 | 53 | 1,207 |
+| CNN + transformer, 4 frames, train | 16 | 299 | 54 |
+| CNN + transformer, 4 frames, train | 32 | 625 | 51 |
+| CNN + transformer, 4 frames, train | 64 | 7,689 | 8 (memory cliff: keep batches ≤ 32) |
+| CNN + transformer, 4 frames, train, `autocast` float16 | 32 | 545 | 59 |
+| CNN + transformer, 4 frames, eval | 64 | 309 | 207 |
+
+Against the rig, whose `t1` run measured 90 samples/s on 6 GPUs (0.94 batches of 16 per second on
+each), for 155,569 training, 16,097 validation and 31,467 test samples:
+
+| Run | Test rig | Mac, float32 | Mac, float16 autocast |
+| --- | --- | --- | --- |
+| `t1` attention, 10 epochs | ~4 h 55 (measured rate) | ~8 h 20 – 8 h 40 | ~7 h 35 |
+| Attention, 12 epochs | ~5 h 50 | ~10 h – 10 h 25 | ~9 h 05 |
+| v4 baseline, 12 epochs | 1 h 25 (measured) | ~1 h 30 | not measured |
+
+So the Mac is **~1.5–1.8× slower than the rig on the attention arm** and about level on the
+baseline: one M5 Max is worth ~2.5 GTX 1070s on attention, and the rig's 6 cards still win.
+Caveats: no data loading (18 cores and the internal SSD should keep up, unmeasured), short runs
+(a laptop may throttle over 8 hours), and float16 would change the numerics against the rig's
+float32. To match the rig's 192 samples per update the Mac would run batch 32 ×
+`accumulate_grad_batches` 6, at the batch-32 rate above. Moving the program would also mean
+re-running v4's 5 seeds there (~7 h 30).
 
 ## The machine
 

@@ -74,7 +74,14 @@ flowchart LR
 - `fusion_block: 4` combines only in the 1×1 head, so it can't relate positions across frames;
   include it only if K = 3 clearly beats K = 2, to see where the trend stops.
 
-## (2+1)D convolution (`temporal.fusion: "conv3d"`)
+## (2+1)D convolution (`temporal.fusion: "conv3d"`) — done
+
+Implemented as `Conv3dFusion` (2026-12-04). Two choices the design left open: a ReLU follows each
+convolution across frames, and each one starts as the identity (it passes each frame through
+unchanged), so at the start of training blocks 1–2 read every frame exactly as the baseline reads
+one, and the model learns how much to mix them. Measured: +106 k parameters (69 k across frames,
+37 k in the 1×1 merge), 447 ms per 16 samples on a GTX 1080 and 545 ms on a 1070 (attention: 619 /
+760), 5.34 GiB peak at batch 16; batch 32 does not fit.
 
 Keep the frame axis inside blocks 1–2. Each convolution becomes a spatial 3×3 convolution applied
 per frame (shared weights, as in late fusion) followed by a convolution across the frames only
@@ -86,7 +93,7 @@ flowchart LR
     F["frames 1–4"] --> S1["block 1: 3×3 per frame<br/>+ conv across frames"] --> S2["block 2: same"] --> C["collapse frames<br/>(1×1 conv)"] --> B34["blocks 3–4"] --> H["head → score"]
 ```
 
-- **Parameters:** +~70 k. **Compute:** ~2.7× (estimated). **Memory:** like late fusion at K = 2.
+- **Parameters:** +~70 k (estimate; 106 k measured with the merge). **Compute:** ~2.7× (estimated). **Memory:** like late fusion at K = 2.
 - **Idea:** lets features exchange information between neighbouring frames early, at every layer,
   instead of once.
 - **Weakness:** the temporal filter still mixes the *same position* across frames, and at blocks

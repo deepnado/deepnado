@@ -50,3 +50,39 @@ def test_seed_override_sets_seed_and_job_name():
     seeded = apply_seed_override(config, 7)
     assert seeded["seed"] == 7 and seeded["job_name"] == config["job_name"] + "_seed7"
     assert config.get("seed") != 7  # the original is not modified
+
+
+def test_single_runs_are_summarized_against_the_paper():
+    results = {
+        name: {
+            view: {m: 0.5 for m in compare_tornet.SUMMARY_METRICS} for view in compare_tornet.VIEWS
+        }
+        for name in ("t1", "g#1", "g#2")
+    }
+    summary = compare_tornet.summarize(results, {"g": ["g#1", "g#2"]})
+    assert set(summary) == {"g", "t1"}  # the ungrouped run gets its own row, n=1, no std
+    mean, std, n = summary["t1"]["NC"]["AUC"]
+    assert mean == 0.5 and np.isnan(std) and n == 1
+
+
+def test_shards_merge_to_the_single_device_result(tmp_path):
+    """Splitting the test set across devices must give the same scores in the same order."""
+    import torch
+
+    from deepnado.trainer import LightningWrapper
+    from tests.unit.test_temporal import _temporal_config
+    from tests.unit.test_trainer import RESOURCE_DIR
+
+    path = str(tmp_path / "t.ckpt")
+    module = LightningWrapper(_temporal_config(n_frames=2)).eval()
+    torch.save({"state_dict": module.state_dict(), "hyper_parameters": dict(module.hparams)}, path)
+    opts = dict(data_root=RESOURCE_DIR, years=[2020], batch_size=3, workers=0, cache_dir=None)
+    whole = compare_tornet.merge_shards(
+        [compare_tornet.score_shard(0, 1, "cpu", {"m": path}, opts)]
+    )
+    parts = [compare_tornet.score_shard(i, 3, "cpu", {"m": path}, opts) for i in range(3)]
+    assert sorted(np.concatenate([p[0] for p in parts]).tolist()) == [0, 1, 2, 3]
+    split = compare_tornet.merge_shards(parts)
+    np.testing.assert_array_equal(split[0], whole[0])
+    np.testing.assert_array_equal(split[1], whole[1])
+    np.testing.assert_allclose(split[2]["m"], whole[2]["m"], rtol=1e-5)

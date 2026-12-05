@@ -15,7 +15,7 @@ from deepnado.data.cache import CachedTornadoDataset, build_prev_year, build_yea
 from deepnado.data.dataset import TornadoDataset
 from deepnado.data.loader import TornadoDataLoader
 from deepnado.models.baseline import TornadoLikelihood
-from deepnado.models.temporal import AttentionFusion
+from deepnado.models.temporal import AttentionFusion, Conv3dFusion
 from deepnado.trainer import (
     LightningWrapper,
     build_model,
@@ -28,9 +28,9 @@ from tests.unit.test_trainer import RESOURCE_DIR, _load_config
 FRAME_KEYS = list(ALL_VARIABLES) + ["range_folded_mask"]
 
 
-def _temporal_config(n_frames=4, **temporal):
+def _temporal_config(n_frames=4, fusion="attention", **temporal):
     config = _load_config()
-    config.update(n_frames=n_frames, start_filters=8, temporal={"fusion": "attention", **temporal})
+    config.update(n_frames=n_frames, start_filters=8, temporal={"fusion": fusion, **temporal})
     return validate_log_config(config)
 
 
@@ -93,6 +93,49 @@ def test_attention_shares_the_baseline_blocks():
     assert extra and all(k.startswith(("time_embedding", "transformer.")) for k in extra)
 
 
+@pytest.mark.parametrize("t", [2, 4])
+def test_conv3d_output_matches_baseline_map(t):
+    model = Conv3dFusion(n_frames=t, start_filters=8).eval()
+    with torch.no_grad():
+        out = model(_random_batch(t=t))
+    assert out.shape == (2, 1, 8, 15)
+    assert not torch.allclose(out[0], out[1])
+
+
+def test_conv3d_starts_by_reading_each_frame_like_the_baseline():
+    """The temporal convolutions start as the identity: blocks 1-2 see each frame alone."""
+    model = Conv3dFusion(n_frames=4, start_filters=8, drop_rate=0.0).eval()
+    base = TornadoLikelihood(start_filters=8, drop_rate=0.0).eval()
+    base.load_state_dict(model.state_dict(), strict=False)  # the shared CNN weights
+    seen = []
+    model.merge_frames.register_forward_hook(lambda m, i, o: seen.append(i[0]))
+    x = _random_batch()
+    with torch.no_grad():
+        model(x)
+        for k in range(4):
+            frame = {v: (x[v][:, k] if v in FRAME_KEYS else x[v]) for v in x}
+            expected, _ = base.encode(base.stack_inputs(frame), x["coordinates"], upto_block=2)
+            got = seen[0].reshape(2, 4, -1, *expected.shape[2:])[:, k]
+            torch.testing.assert_close(got, expected)
+
+
+def test_conv3d_reads_every_frame_and_rejects_the_wrong_count():
+    model = Conv3dFusion(n_frames=4, start_filters=8).eval()
+    x = _random_batch()
+    x["DBZ"].requires_grad_(True)
+    model(x).sum().backward()
+    assert (x["DBZ"].grad.abs().sum(dim=(0, 2, 3, 4)) > 0).all()
+    with pytest.raises(ValueError, match="n_frames=4"):
+        model(_random_batch(t=2))
+
+
+def test_conv3d_config_builds_conv3d():
+    config = _temporal_config(fusion="conv3d")
+    assert config["temporal"] == {"fusion": "conv3d"}  # no attention defaults filled in
+    model = build_model(config)
+    assert isinstance(model, Conv3dFusion) and model.n_frames == 4
+
+
 # --- config ----------------------------------------------------------------------------------
 
 
@@ -121,6 +164,7 @@ def test_temporal_defaults_are_filled_and_flattened():
         ({"temporal": {"fusion": "attention", "attention_heads": 5}}, "divide"),
         ({"temporal": {"fusion": "attention", "attention_dropout": 1.0}}, "attention_dropout"),
         ({"accumulate_grad_batches": 0}, "accumulate_grad_batches"),
+        ({"temporal": {"fusion": "conv3d", "attention_layers": 2}}, "don't apply to fusion"),
     ],
 )
 def test_validate_rejects_bad_temporal_configs(change, match):
@@ -198,8 +242,10 @@ def test_multi_frame_cache_needs_the_earlier_frames(tmp_path):
 # --- training --------------------------------------------------------------------------------
 
 
-def test_fit_attention_with_accumulation(prev_cache):
-    config = _temporal_config(n_frames=4, attention_layers=1)
+@pytest.mark.parametrize("fusion", ["attention", "conv3d"])
+def test_fit_with_accumulation(prev_cache, fusion):
+    extra = {"attention_layers": 1} if fusion == "attention" else {}
+    config = _temporal_config(n_frames=4, fusion=fusion, **extra)
     weights = {k: config[k] for k in ["wN", "w0", "w1", "w2", "wW"]}
     kw = dict(years=[2020], batch_size=2, workers=0, tilt_last=False, n_frames=4)
     train_loader = TornadoDataLoader().get_dataloader(
@@ -207,7 +253,7 @@ def test_fit_attention_with_accumulation(prev_cache):
     )
     val_loader = TornadoDataLoader().get_dataloader(RESOURCE_DIR, "test", **kw)
     module = LightningWrapper(config)
-    before = module.model.time_embedding.detach().clone()
+    before = {k: v.detach().clone() for k, v in module.model.state_dict().items()}
     trainer = pl.Trainer(
         accelerator="cpu",
         devices=1,
@@ -221,8 +267,11 @@ def test_fit_attention_with_accumulation(prev_cache):
     trainer.fit(module, train_dataloaders=train_loader, val_dataloaders=val_loader)
     assert trainer.state.finished and trainer.global_step == 1  # 2 batches, one update
     assert "val_AUCPR" in trainer.callback_metrics
-    assert not torch.equal(module.model.time_embedding, before)
-    assert module.hparams["temporal"]["fusion"] == "attention"
+    temporal_keys = [k for k in before if k.startswith(("time_embedding", "temporal_convs"))]
+    assert temporal_keys and any(
+        not torch.equal(module.model.state_dict()[k], before[k]) for k in temporal_keys
+    )  # the temporal parameters train
+    assert module.hparams["temporal"]["fusion"] == fusion
 
 
 def test_compare_tornet_rebuilds_a_temporal_checkpoint(tmp_path):

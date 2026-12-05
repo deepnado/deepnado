@@ -27,7 +27,7 @@ from torchmetrics.classification import (
 
 
 from deepnado.models.baseline import TornadoLikelihood
-from deepnado.models.temporal import AttentionFusion
+from deepnado.models.temporal import AttentionFusion, Conv3dFusion
 from deepnado.visuals import MlflowVisuals
 
 
@@ -348,6 +348,8 @@ def build_model(config):
             attention_dropout=temporal["attention_dropout"],
             **common,
         )
+    if temporal["fusion"] == "conv3d":
+        return Conv3dFusion(n_frames=n_frames, **common)
     raise ValueError(f"Unknown temporal.fusion {temporal['fusion']!r}")
 
 
@@ -483,14 +485,25 @@ def _validate_temporal(config):
     temporal = config.get("temporal")
     assert (
         isinstance(temporal, dict) and "fusion" in temporal
-    ), f"n_frames > 1 needs a temporal block naming its fusion; implemented: {FUSIONS}."
+    ), f"n_frames > 1 needs a temporal block naming its fusion; implemented: {list(FUSIONS)}."
     unknown = set(temporal) - set(TEMPORAL_DEFAULTS)
     assert (
         not unknown
     ), f"Unknown temporal keys {sorted(unknown)}; allowed: {sorted(TEMPORAL_DEFAULTS)}"
     assert (
         temporal["fusion"] in FUSIONS
-    ), f"temporal.fusion {temporal['fusion']!r} is not implemented; implemented: {FUSIONS}."
+    ), f"temporal.fusion {temporal['fusion']!r} is not implemented; implemented: {list(FUSIONS)}."
+    other = set(temporal) - {"fusion"} - set(FUSIONS[temporal["fusion"]])
+    assert not other, (
+        f"temporal keys {sorted(other)} don't apply to fusion {temporal['fusion']!r}; "
+        f"it takes {FUSIONS[temporal['fusion']] or 'no other keys'}."
+    )
+    if temporal["fusion"] == "attention":
+        _validate_attention(config, temporal)
+
+
+def _validate_attention(config, temporal):
+    """Checks the attention_* keys, filling in their defaults."""
     layers = temporal.setdefault("attention_layers", TEMPORAL_DEFAULTS["attention_layers"])
     heads = temporal.setdefault("attention_heads", TEMPORAL_DEFAULTS["attention_heads"])
     drop = temporal.setdefault("attention_dropout", TEMPORAL_DEFAULTS["attention_dropout"])
@@ -505,9 +518,12 @@ def _validate_temporal(config):
     assert width % heads == 0, f"temporal.attention_heads must divide the token width {width}."
 
 
-# Fusions implemented so far. The design (docs/temporal_model/) also plans early, late, conv3d and
-# convlstm.
-FUSIONS = ["attention"]
+# Fusions implemented so far, each with the temporal keys it takes besides "fusion". The design
+# (docs/temporal_model/) also plans early, late and convlstm.
+FUSIONS = {
+    "attention": ["attention_layers", "attention_heads", "attention_dropout"],
+    "conv3d": [],
+}
 TEMPORAL_DEFAULTS = {
     "fusion": None,  # required when n_frames > 1
     "attention_layers": 2,

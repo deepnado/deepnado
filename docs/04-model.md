@@ -155,3 +155,21 @@ The output map has the baseline's shape, so the head, the max pooling and the me
 
 Feeding a different number of frames than the model was built for raises an error. The design and
 the other architectures considered are in [Architectures](temporal_model/03-architectures.md).
+
+## Temporal model: (2+1)D convolution
+
+`Conv3dFusion` (`temporal.fusion: "conv3d"`) mixes the frames early instead. A **(2+1)D
+convolution** splits a filter that would slide over space and time into two cheaper steps: a 3×3
+filter over space, then a filter over time only (3 frames wide, 1 × 1 in space).
+
+```mermaid
+flowchart LR
+    F["frames 1–T"] --> S["blocks 1–2: each 3×3 layer per frame,<br/>then a filter across frames"]
+    S --> C["stack the T maps,<br/>1×1 conv → 96 channels"]
+    C --> B34["blocks 3–4 + head"] --> M["[B, 1, 8, 15] map"]
+```
+
+Each filter across frames starts as a pass-through, so the untrained model reads every frame the
+way the baseline reads one. It adds 106 k parameters. Its weakness is the counterpart of the
+transformer's strength: the filter across frames compares the *same* position in each frame, and
+the storm moves.

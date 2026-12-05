@@ -120,6 +120,6 @@ A null result (no arm beats v4) is still reported, with the ablation showing it.
 
 The upper end assumes the CNN + transformer wins (its runs are ~4× v4's on this rig, so its
 Phase 3 and 4 runs dominate) and BatchNorm is kept (adds a control group). Runs are sequential, and **the whole program runs on one machine**: results
-from different hardware are never mixed in one comparison. That machine is the test rig, unless
-the Mac benchmark in [Appendix A](appendix-a-macbook-m5-max.md) says to move everything, v4
-baseline included, to the Mac.
+from different hardware are never mixed in one comparison. That machine is the test rig. The Mac was
+benchmarked on 2026-12-04 ([Appendix A](appendix-a-macbook-m5-max.md)): ~1.5–1.8× slower than the
+rig on the attention arm, so the user ruled it out.
