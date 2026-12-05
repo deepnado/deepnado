@@ -19,7 +19,9 @@ build functional code blocks prior to integration with the package command line 
    vs. confirmed tornadoes), for comparison with the paper's Table 2. It reads the model width from
    each checkpoint, prints each view's tornado rate to confirm the views match the paper's, and with
    `--out` saves the metrics and each checkpoint's path (JSON) and the per-sample probabilities
-   (.npz):
+   (.npz). It splits the test set across every GPU (`--devices`, default all; `--workers` loader
+   workers per device) and puts the samples back in order, so the output matches a one-GPU run.
+   Every checkpoint, in a group or not, is listed next to the paper's 5-seed CNN numbers:
    `python scripts/compare_tornet.py -d /opt/tornet_data --cache-dir /opt/tornet_cache
    --out logs/compare/run v4=logs/<job>/<run id>/checkpoints/best-....ckpt`.
    Checkpoints that share a NAME (repeated, or a quoted glob such as

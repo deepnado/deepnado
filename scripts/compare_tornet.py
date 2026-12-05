@@ -27,6 +27,8 @@ must match the paper's NoTornado AUC-PD (0.0633, 0.0959, 0.1568) for the views t
 import argparse
 import glob
 import json
+import multiprocessing
+from concurrent.futures import ProcessPoolExecutor
 
 import numpy as np
 import torch
@@ -35,6 +37,7 @@ from deepnado.common.constants import ALL_VARIABLES
 from deepnado.data.loader import TornadoDataLoader
 from deepnado.models.baseline import TornadoLikelihood
 from deepnado.trainer import build_model
+from torch.utils.data import DataLoader, Subset
 
 CATEGORY = {"TOR": 0, "NUL": 1, "WRN": 2}
 VIEWS = {"NC": None, "RC": CATEGORY["WRN"], "WC": CATEGORY["NUL"]}  # category dropped per view
@@ -72,9 +75,13 @@ def parse_checkpoints(specs):
 
 
 def summarize(results, groups):
-    """{group: {view: {metric: (mean, sample std, n)}}} over each group's members."""
+    """
+    {name: {view: {metric: (mean, sample std, n)}}} for each group over its members, and for each
+    checkpoint outside a group as a group of one (std NaN), so every run is set against the paper.
+    """
+    singles = {n: [n] for n in results if not any(n in names for names in groups.values())}
     summary = {}
-    for group, names in groups.items():
+    for group, names in {**groups, **singles}.items():
         for view in VIEWS:
             for metric in SUMMARY_METRICS:
                 values = np.array([results[name][view][metric] for name in names])
@@ -86,15 +93,19 @@ def summarize(results, groups):
 
 def print_summary(summary):
     for view in VIEWS:
-        print(f"\n{view} summary: mean ± std (sample std over seeds)")
-        print(f"{'':>10} {'ACC':>16} {'AUC':>16} {'AUC-PD':>16} {'CSI':>16}")
+        print(f"\n{view} vs. the paper: mean ± std (sample std over seeds; one run has none)")
+        print(f"{'':>14} {'ACC':>16} {'AUC':>16} {'AUC-PD':>16} {'CSI':>16}")
         rows = [
             (f"{g} (n={s[view]['AUC'][2]})", [s[view][m][:2] for m in SUMMARY_METRICS])
             for g, s in summary.items()
         ]
-        rows.append(("paper CNN", PAPER_CNN[view]))
+        rows.append(("paper CNN (5)", PAPER_CNN[view]))
         for label, cells in rows:
-            print(f"{label:>10} " + " ".join(f"{m:7.4f} ± {s:6.4f}" for m, s in cells))
+            print(f"{label:>14} " + " ".join(_cell(m, s) for m, s in cells))
+
+
+def _cell(mean, std):
+    return f"{mean:7.4f}         " if np.isnan(std) else f"{mean:7.4f} ± {std:6.4f}"
 
 
 def load_model(path, device):
@@ -156,34 +167,36 @@ def scores(probs, labels):
     }
 
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[1])
-    ap.add_argument("-d", "--data-root", required=True)
-    ap.add_argument("--cache-dir")
-    ap.add_argument("--years", type=int, nargs="+", default=list(range(2013, 2023)))
-    ap.add_argument("--batch-size", type=int, default=64)
-    ap.add_argument("--workers", type=int, default=4)
-    ap.add_argument("--device", default="cuda:0" if torch.cuda.is_available() else "cpu")
-    ap.add_argument("--out", help="write metrics (JSON) and per-sample probabilities (.npz)")
-    ap.add_argument("checkpoints", nargs="+", metavar="NAME=CKPT_OR_GLOB")
-    args = ap.parse_args()
-
-    members, groups = parse_checkpoints(args.checkpoints)
+def score_shard(shard, n_shards, device, paths, opts):
+    """
+    Score every n_shards-th test sample, starting at index shard, with every checkpoint in paths
+    ({name: path}) on device. Returns (sample indices, labels, categories, {name: P(tornado)}).
+    Run one per GPU (see main); shard 0 of 1 scores the whole test split.
+    """
     models, frames = {}, {}
-    for name, path in members.items():
-        models[name], width, frames[name] = load_model(path, args.device)
-        print(f"{name}: {path} (start_filters={width}, n_frames={frames[name]})")
+    for name, path in paths.items():
+        models[name], _, frames[name] = load_model(path, device)
     loaded_frames = max(frames.values())  # one loader; each model takes the frames it needs
-
-    loader = TornadoDataLoader().get_dataloader(
-        args.data_root,
-        "test",
-        args.years,
-        batch_size=args.batch_size,
-        workers=args.workers,
-        tilt_last=False,  # the model expects [batch, tilt, az, rng]
-        cache_dir=args.cache_dir,
-        n_frames=loaded_frames,
+    dataset = (
+        TornadoDataLoader()
+        .get_dataloader(
+            opts["data_root"],
+            "test",
+            opts["years"],
+            batch_size=opts["batch_size"],
+            workers=0,  # only the dataset is used; the shard's loader below has the workers
+            tilt_last=False,  # the model expects [batch, tilt, az, rng]
+            cache_dir=opts["cache_dir"],
+            n_frames=loaded_frames,
+        )
+        .dataset
+    )
+    index = np.arange(shard, len(dataset), n_shards)
+    loader = DataLoader(
+        Subset(dataset, index.tolist()),
+        batch_size=opts["batch_size"],
+        num_workers=opts["workers"],
+        pin_memory=device.startswith("cuda"),
     )
     probs = {name: [] for name in models}
     labels, category = [], []
@@ -192,7 +205,7 @@ def main():
             labels.append(y.reshape(-1).numpy())
             category.append(x["category"].reshape(-1).numpy())
             x = {
-                k: (v.float() if v.is_floating_point() else v).to(args.device)
+                k: (v.float() if v.is_floating_point() else v).to(device)
                 for k, v in x.items()
                 if torch.is_tensor(v)
             }
@@ -201,8 +214,65 @@ def main():
                     dim=(1, 2, 3)
                 )  # global max pool, as LightningWrapper does
                 probs[name].append(torch.sigmoid(2 * z).cpu().numpy())  # softmax([-z, z])[1]
-    labels, category = np.concatenate(labels), np.concatenate(category)
-    probs = {k: np.concatenate(v) for k, v in probs.items()}
+    return (
+        index,
+        np.concatenate(labels),
+        np.concatenate(category),
+        {k: np.concatenate(v) for k, v in probs.items()},
+    )
+
+
+def merge_shards(shards):
+    """Put the shards' samples back in the test split's order: (labels, category, {name: probs})."""
+    index = np.concatenate([s[0] for s in shards])
+    order = np.argsort(index, kind="stable")
+    labels = np.concatenate([s[1] for s in shards])[order]
+    category = np.concatenate([s[2] for s in shards])[order]
+    probs = {name: np.concatenate([s[3][name] for s in shards])[order] for name in shards[0][3]}
+    return labels, category, probs
+
+
+def default_devices():
+    n = torch.cuda.device_count()
+    return ",".join(f"cuda:{i}" for i in range(n)) if n else "cpu"
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[1])
+    ap.add_argument("-d", "--data-root", required=True)
+    ap.add_argument("--cache-dir")
+    ap.add_argument("--years", type=int, nargs="+", default=list(range(2013, 2023)))
+    ap.add_argument("--batch-size", type=int, default=64)
+    ap.add_argument("--workers", type=int, default=2, help="data loader workers per device")
+    ap.add_argument(
+        "--devices",
+        default=default_devices(),
+        help="comma-separated devices to split the test set across (default: every GPU)",
+    )
+    ap.add_argument("--out", help="write metrics (JSON) and per-sample probabilities (.npz)")
+    ap.add_argument("checkpoints", nargs="+", metavar="NAME=CKPT_OR_GLOB")
+    args = ap.parse_args()
+
+    members, groups = parse_checkpoints(args.checkpoints)
+    for name, path in members.items():
+        _, width, n_frames = load_model(path, "cpu")
+        print(f"{name}: {path} (start_filters={width}, n_frames={n_frames})")
+    devices = args.devices.split(",")
+    opts = {
+        k: getattr(args, k) for k in ("data_root", "years", "batch_size", "workers", "cache_dir")
+    }
+    jobs = [(i, len(devices), dev, members, opts) for i, dev in enumerate(devices)]
+    print(f"Scoring on {len(devices)} device(s): {', '.join(devices)}", flush=True)
+    if len(jobs) == 1:
+        shards = [score_shard(*jobs[0])]
+    else:
+        # One process per device, each with its own loader workers. ProcessPoolExecutor's workers
+        # are not daemons (multiprocessing.Pool's are, and can't start loader workers); "spawn"
+        # because CUDA can't be used in forked children.
+        ctx = multiprocessing.get_context("spawn")
+        with ProcessPoolExecutor(len(jobs), mp_context=ctx) as pool:
+            shards = list(pool.map(score_shard, *zip(*jobs)))
+    labels, category, probs = merge_shards(shards)
 
     results = {}
     for view, drop in VIEWS.items():

@@ -20,9 +20,11 @@ Rules (as for `config/baseline/`):
 - **Add a row below** when a config runs, and fill in its result when it finishes. Report the gap
   with every result.
 
-Numbering follows the order the runs are made, not the experiment plan's draft names: only the
-CNN + transformer arm is implemented so far, so it is t1 here (the plan's draft calls it `t6`).
+Numbering follows the order the runs are made, not the experiment plan's draft names: the CNN +
+transformer arm was implemented first, so it is t1 here (the plan's draft calls it `t6`), and the
+(2+1)D convolution second, t2 (the draft's `t4`).
 
 | Config | Change | MLflow run (experiment `temporal`) | Epochs run | Chosen epoch, gap | Test AUCPR | Result |
 | --- | --- | --- | --- | --- | --- | --- |
-| [t1](t1_attention_4f_10ep.json) | v4 with 4 frames and the CNN + transformer (`temporal.fusion: "attention"`, 2 layers, 4 heads, attention dropout 0.1); batch 16 × `accumulate_grad_batches` 2; **10 epochs** (v4: 12), the user's choice for a first run | | | | | Not run yet (est. ~4 h 55 on the 6 GPUs) |
+| [t1](t1_attention_4f_10ep.json) | v4 with 4 frames and the CNN + transformer (`temporal.fusion: "attention"`, 2 layers, 4 heads, attention dropout 0.1); batch 16 × `accumulate_grad_batches` 2; **10 epochs** (v4: 12), the user's choice for a first run | `210478f6515b4c9485cb7d1ba48c4e2d` | 10 | 8, 0.021 | 0.555 | Completed within the gap (epoch 10: 0.051, a late overrun; the in-limit epoch 8 was chosen). Test AUC 0.888. Beats v4 at the same seed (0.538) by 0.017 and v4's 5-seed mean (0.524 ± 0.008) by 0.031, on one seed; ~5 h 15 (09:29–14:44). Against the TorNet paper's CNN (5 seeds), with `scripts/compare_tornet.py` (`logs/compare/t1.*`): AUC-PD 0.555 / 0.780 / 0.589 vs. 0.529 / 0.744 / 0.570 and AUC 0.888 / 0.938 / 0.800 vs. 0.876 / 0.925 / 0.791 (all nulls / random nulls / warnings vs. confirmed); max CSI and max ACC also higher on every view. An earlier attempt, `affb71e02d164d35a2150dfd3face759` (08:29), was stopped by the user in epoch 1 to free the machine for a cache copy: not a crash, no result |
+| [t2](t2_conv3d_4f_10ep.json) | t1 with the (2+1)D convolution instead of attention (`temporal.fusion: "conv3d"`: blocks 1–2 per frame with a convolution across frames after each 3×3 layer, starting as the identity; 1×1 merge after block 2); everything else as t1 | | | | | Not run yet (est. ~4 h 10) |

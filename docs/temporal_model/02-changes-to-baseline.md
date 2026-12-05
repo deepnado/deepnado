@@ -85,7 +85,7 @@ callers hard-code `n_frames=1`.
 
 `EarlyFusion`, `LateFusion`, `Conv3dFusion`, `ConvLSTMFusion` and `AttentionFusion` (a
 `torch.nn.TransformerEncoder` over the block-3 feature tokens; **done**, a subclass of
-`TornadoLikelihood`; the others are not built), each built from the baseline's
+`TornadoLikelihood`; `Conv3dFusion` **done** too; the others are not built), each built from the baseline's
 blocks and `CoordConv2D`; see [Architectures](03-architectures.md). Each takes the same input dict
 with radar shaped `[batch, T, tilt, az, rng]` and returns a likelihood map `[batch, 1, 8, 15]`
 (or `[batch, T, 8, 15]` with the auxiliary loss on), so the head, the max pooling and the metrics

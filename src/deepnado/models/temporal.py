@@ -1,8 +1,9 @@
 """
 Temporal models: tornado likelihood from several radar frames of one sample.
 
-Only the CNN + transformer arm (temporal.fusion "attention") is implemented. The design, and the
-other arms planned beside it, are in docs/temporal_model/03-architectures.md.
+Implemented: the CNN + transformer (temporal.fusion "attention", AttentionFusion) and the (2+1)D
+convolution (temporal.fusion "conv3d", Conv3dFusion). The design, and the other arms planned
+beside them, are in docs/temporal_model/03-architectures.md.
 """
 
 from typing import Any, Dict
@@ -10,8 +11,9 @@ from typing import Any, Dict
 import torch
 from torch import nn
 
-from deepnado.models.baseline import TornadoLikelihood
+from deepnado.models.baseline import TornadoLikelihood, maxpool2d_same
 
+CONV3D_BLOCKS = 2  # (2+1)D: blocks 1-2 keep the frame axis
 FUSION_BLOCK = 3  # attention runs on the block-3 feature maps (192 x 15 x 30 at 48 filters)
 
 
@@ -89,3 +91,76 @@ class AttentionFusion(TornadoLikelihood):
         x = tokens.reshape(b, t, h, w, width)[:, -1].permute(0, 3, 1, 2).contiguous()
         c = c.reshape(b, t, *c.shape[1:])[:, -1]  # the same for every frame; keep one set
         return self.decode(x, c, from_block=FUSION_BLOCK + 1)
+
+
+class Conv3dFusion(TornadoLikelihood):
+    """
+    (2+1)D convolution. In blocks 1-2, each 3x3 CoordConv layer runs on every frame with shared
+    weights (the frames folded into the batch), followed by a convolution across the frames only
+    (kernel 3 in time, 1x1 in space, zero-padded so the frame count stays T) and a ReLU. So the
+    frames exchange information at every layer of the first two blocks, at the same position.
+    After block 2 the T feature maps are concatenated along channels and a 1x1 convolution
+    (+ ReLU) merges them back to the baseline's width; blocks 3-4 and the head then run as in the
+    baseline.
+
+    Each temporal convolution starts as the identity (centre tap 1, the rest 0), so at
+    initialization blocks 1-2 read each frame exactly as the baseline reads one, and training
+    learns how much to mix the frames.
+
+    Input and output as AttentionFusion: radar and mask on [batch, time, tilt, az, rng], one set
+    of coordinates [batch, coords, az, rng], output a [batch, 1, h, w] likelihood map.
+    """
+
+    def __init__(self, n_frames: int = 4, **kwargs):
+        super().__init__(**kwargs)
+        if n_frames < 2:
+            raise ValueError("Conv3dFusion needs n_frames >= 2; use TornadoLikelihood for 1.")
+        self.n_frames = n_frames
+        self.temporal_convs = nn.ModuleList()
+        for blk in self.blocks[:CONV3D_BLOCKS]:
+            convs = nn.ModuleList()
+            for _ in blk.conv_block:
+                width = blk.n_output_channels
+                conv = nn.Conv3d(width, width, kernel_size=(3, 1, 1), padding=(1, 0, 0))
+                with torch.no_grad():  # identity in time: out[c] = in[c] at the same frame
+                    conv.weight.zero_()
+                    conv.weight[:, :, 1, 0, 0] = torch.eye(width)
+                    conv.bias.zero_()
+                convs.append(conv)
+            self.temporal_convs.append(convs)
+        merged = self.blocks[CONV3D_BLOCKS - 1].n_output_channels
+        self.merge_frames = nn.Sequential(
+            nn.Conv2d(n_frames * merged, merged, kernel_size=1), nn.ReLU()
+        )
+
+    def _mix_frames(self, conv, x, b, t):
+        """Temporal convolution of folded [batch*time, C, h, w] features, returned folded."""
+        _, ch, h, w = x.shape
+        x = x.reshape(b, t, ch, h, w).transpose(1, 2)  # [batch, C, time, h, w]
+        x = torch.relu(conv(x))
+        return x.transpose(1, 2).reshape(b * t, ch, h, w)
+
+    def forward(self, data: Dict[str, Any]):
+        x = self.stack_inputs(data)  # [batch, time, channels, az, rng]
+        if x.dim() != 5 or x.shape[1] != self.n_frames:
+            raise ValueError(
+                f"Expected inputs on [batch, {self.n_frames}, tilt, az, rng], got radar channels "
+                f"stacked to {tuple(x.shape)}. Load the data with n_frames={self.n_frames}."
+            )
+        b, t = x.shape[:2]
+        c = data["coordinates"]
+        c = c.unsqueeze(1).expand(b, t, *c.shape[1:]).reshape(b * t, *c.shape[1:])
+        x = x.reshape(b * t, *x.shape[2:])
+        for blk, convs in zip(self.blocks[:CONV3D_BLOCKS], self.temporal_convs):
+            # VggBlock.forward, with a convolution across frames after each CoordConv layer.
+            for layer, conv in zip(blk.conv_block, convs):
+                x, c = layer((x, c))
+                x = self._mix_frames(conv, x, b, t)
+            x = maxpool2d_same(x, kernel_size=2, stride=2)
+            c = maxpool2d_same(c, kernel_size=2, stride=2)
+            if blk.drop:
+                x = blk.drop(x)
+        _, ch, h, w = x.shape
+        x = self.merge_frames(x.reshape(b, t * ch, h, w))  # frames stacked on channels -> width
+        c = c.reshape(b, t, *c.shape[1:])[:, -1]  # the same for every frame; keep one set
+        return self.decode(x, c, from_block=CONV3D_BLOCKS + 1)
