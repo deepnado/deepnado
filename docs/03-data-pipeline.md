@@ -78,7 +78,12 @@ flowchart LR
 | `az_lower`, `az_upper`, `rng_lower`, `rng_upper` | `[1]` | Where the patch sits relative to the radar |
 | `time`, `tornado_start_time`, `tornado_end_time` | `[1]` | Unix seconds (0 if not applicable) |
 
-Only the last of the four time frames is read (`n_frames=1`).
+The baseline reads only the last of the four time frames (`n_frames=1`). With `n_frames` > 1 the
+radar variables and the mask keep a time axis, `[time, tilt, az, rng]` (oldest frame first), and
+`label` and `time` hold every frame's value; the loader's `keep_frames` transform then keeps the
+time axis for radar and mask only and takes the last frame's label and metadata, so a batch is
+`[batch, time, tilt, az, rng]` with one label per sample. One set of coordinates serves every
+frame (the patch doesn't move), and the azimuth shift moves all frames by the same draw.
 
 ### The four time frames
 
@@ -93,8 +98,12 @@ frame's. A scan of every file on 2026-12-02 found:
   nearest *before* its stamp, and a radar repeats its scan roughly every 4–10 minutes depending on
   its scan mode. So a frame's data can be anything from a moment to several minutes older than its
   stamp. The files don't record the actual scan times, so this jitter can't be measured.
-- **A few samples repeat a scan.** In a random 3,000 samples, 19 (0.6%) had two frames with
-  identical reflectivity and velocity: the radar hadn't finished a new scan within 5 minutes.
+- **A few samples repeat a scan.** 1,577 of all 203,133 samples (0.8%) have two consecutive
+  frames with identical reflectivity and velocity: the radar hadn't finished a new scan within 5
+  minutes. (Full count from the 4-frame cache check on 2026-12-03; an earlier estimate from 3,000
+  random samples gave 0.6%.) It varies by year, from 0.1% (test/2017) to 3.2% (test/2020), and is
+  barely linked to the label: train 1.12% of tornado samples vs. 0.73% of nulls, test 0.80% vs.
+  0.91%. See [frame dropout](temporal_model/04-training-features-and-hyperparameters.md#frame-dropout).
 - **How the per-frame labels fall:**
 
   | Frames 1–4 | Samples | Share |
@@ -159,8 +168,23 @@ belong to the 2021 cache.
 ├── radar.npy   [N, 6 vars, 2 tilts, 120, 240]  float16, NaN preserved
 ├── mask.npy    [N, 2, 120, 240]                uint8
 ├── meta.npz    labels, ef_number, category, coordinates, times, filenames, variable order
-└── COMPLETE    written last
+├── COMPLETE    written last
+│   (with --frames 4, added beside the files above, which are left untouched:)
+├── radar_prev.npy  [N, 3 frames, 6 vars, 2 tilts, 120, 240]  float16: frames 1–3
+├── mask_prev.npy   [N, 3, 2, 120, 240]                        uint8
+├── meta_prev.npz   frame_labels and frame_times [N, 4] (all frames), filenames
+└── PREV_COMPLETE   written last
 ```
+
+**Earlier frames.** `deepnado-cache --frames 4` (`build_prev_year`) adds frames 1–3 for the
+temporal model next to an existing last-frame year, in the same row order (checked against
+`meta.npz`), writing `*.partial` files and renaming them before `PREV_COMPLETE`. The last-frame
+files are not rewritten, so 1-frame training reads exactly the same bytes as before. They take
+3× the space of the last frame (~426 GB for all years; 568 GB in total with frame 4). `CachedTornadoDataset(n_frames=...)` reads them when a config sets `n_frames` > 1, slicing only the
+frames it needs from each row; a year without `PREV_COMPLETE` is an error naming the build command.
+See [Temporal model design](temporal_model/02-changes-to-baseline.md).
+`scripts/verify_cache.py` checks a built 4-frame cache end to end (all rows read, a sample compared
+with the `.nc` files); the full check on 2026-12-03 found no problems.
 
 Design points:
 

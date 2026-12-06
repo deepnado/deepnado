@@ -90,41 +90,45 @@ class TornadoLikelihood(nn.Module):
             normed_data[v] = self.input_norm_layers[v](data[v])
         return normed_data
 
+    def stack_inputs(self, data: Dict[str, Any]) -> torch.Tensor:
+        """
+        Normalizes the radar variables, replaces NaN with the background flag and concatenates
+        them (and the range-folded mask) along the channel axis. Each input is [..., tilt, az, rng]
+        (e.g. [batch, tilt, az, rng], or [batch, time, tilt, az, rng] for several frames), and the
+        result is [..., channels, az, rng] with channels = tilt * (variables + mask).
+        """
+        x = self._normalize_inputs({v: data[v] for v in self.input_variables})
+        x = torch.cat([x[v] for v in self.input_variables], dim=-3)
+        x = torch.where(torch.isnan(x), self.background_flag, x)
+        if self.include_range_folded:
+            x = torch.cat((x, data["range_folded_mask"]), dim=-3)
+        return x
+
+    @property
+    def blocks(self):
+        return (self.blk1, self.blk2, self.blk3, self.blk4)
+
+    def encode(self, x, c, upto_block: int = 4):
+        """Runs blocks 1..upto_block on image x [batch, channels, az, rng] and coordinates c."""
+        for blk in self.blocks[:upto_block]:
+            x, c = blk((x, c))
+        return x, c
+
+    def decode(self, x, c, from_block: int = 5):
+        """Runs blocks from_block..4, then the head: returns the [batch, 1, h, w] likelihood map."""
+        for blk in self.blocks[from_block - 1 :]:
+            x, c = blk((x, c))
+        x = self.head(x)
+        return self.conv_out(x)  # single-channel heatmap for the likelihood field
+
     def forward(self, data: Dict[str, Any]):
         """
-        Assumes data contains radar varialbes on [batch,tilt,az,rng]
+        Assumes data contains radar variables on [batch,tilt,az,rng]
         and coordinate tensor
         """
-        # extract inputs
-        x = {v: data[v] for v in self.input_variables}  # each [batch,tilt,Az,Rng]
-        c = data["coordinates"]
-
-        # normalize
-        x = self._normalize_inputs(x)  # each [batch,tilt,Az,Rng]
-
-        # concatenate along channel (tilt) dim
-        x = torch.cat(
-            [x[v] for v in self.input_variables], axis=1
-        )  # [batch,tilt*len(input_variables)*2,Az,Rng]
-
-        # Remove nan's
-        x = torch.where(torch.isnan(x), self.background_flag, x)
-
-        # concat range_Folded mask
-        if self.include_range_folded:
-            x = torch.cat((x, data["range_folded_mask"]), axis=1)
-
-        # process
-        x, c = self.blk1((x, c))
-        x, c = self.blk2((x, c))
-        x, c = self.blk3((x, c))
-        x, c = self.blk4((x, c))
-        x = self.head(x)
-
-        # output single channel heatmap for likelihood field
-        x = self.conv_out(x)
-
-        return x
+        x = self.stack_inputs(data)  # [batch, tilt*(len(input_variables)+1), az, rng]
+        x, c = self.encode(x, data["coordinates"])
+        return self.decode(x, c)
 
 
 class NormalizeVariable(nn.Module):

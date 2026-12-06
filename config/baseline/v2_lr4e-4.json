@@ -28,8 +28,8 @@
         2022
     ],
     "start_filters": 48,
-    "dropout": 0.2,
-    "learning_rate": 0.0003,
+    "dropout": 0.3,
+    "learning_rate": 0.0004,
     "weight_decay": 0.05,
     "lr_schedule": "cosine",
     "warmup_epochs": 1,
@@ -49,8 +49,8 @@
     "mlflow_name": "baseline",
     "mlflow_tracking_uri": "http://mnemosyne.local:5555",
     "mlflow_s3_endpoint_url": "http://mnemosyne.local:9000",
-    "job_name": "v3_dropout0.2",
+    "job_name": "v2_lr4e-4",
     "log_dir": "./logs",
     "devices": -1,
-    "cache_dir": "/home/reedjo/tornet_cache"
+    "cache_dir": "/opt/tornet_cache"
 }

@@ -110,6 +110,19 @@ def remove_time_dim(d):
     return d
 
 
+def keep_frames(d):
+    """
+    Multi-frame counterpart of remove_time_dim: radar variables and the range-folded mask keep
+    their time axis ([time, ...], oldest frame first), and every other field (label, time and the
+    per-sample metadata) takes the last frame's value, so the label is still the latest frame's.
+    """
+    frame_keys = set(constants.ALL_VARIABLES) | {"range_folded_mask"}
+    for v in d:
+        if v not in frame_keys:
+            d[v] = d[v][-1]
+    return d
+
+
 def compute_sample_weight(x, y, wN=1.0, w0=1.0, w1=1.0, w2=1.0, wW=0.5):
     """
     Assigns sample weights to samples in x,y based on

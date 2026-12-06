@@ -149,7 +149,13 @@ This is not applied yet.
 
 ## Disk
 
-On 2026-11-30, 375 GB of 915 GB is free. The sample cache uses 142 GB and each checkpoint ~97 MB.
+On 2026-12-03, 511 GB of 915 GB is free. The sample cache uses 142 GB and the extracted TorNet
+data (`/opt/tornet_data`) 153 GB. The original download tarballs (142 GB) were removed that day to
+make room for the temporal cache; a copy is kept on another machine. Each checkpoint is ~97 MB. Direct reads from the cache run at
+3.0 GB/s. The network link to mnemosyne is 1 GbE (~110 MB/s).
+
+The temporal model needs more space and loads the CPU harder; what this rig can and can't do for
+it is in [Temporal model: hardware fit](../temporal_model/05-hardware-fit.md).
 
 ## Monitoring a run
 
@@ -157,7 +163,7 @@ Start the telemetry before a long run, so if the rig goes down the last readings
 
 ```bash
 scripts/gpu_telemetry.sh 2           # every 2 s → logs/telemetry/gpu-*.csv and system-*.csv
-scripts/run_detached.sh v1 deepnado -v -c config/versions/v1_48filters_lr3e-4_12ep.json
+scripts/run_detached.sh v1 deepnado -v -c config/baseline/v1_48filters_lr3e-4_12ep.json
 scripts/gpu_telemetry.sh stop        # afterwards
 ```
 

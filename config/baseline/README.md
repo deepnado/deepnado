@@ -2,14 +2,21 @@
 
 One file per full training run, named `vN_<description>.json`, in the order the runs were made.
 The numbering restarted at v1 on 2026-12-02, when the project settled on 48 start filters (the
-TorNet paper's width, ~4.7 M parameters). The earlier 64-filter series and its MLflow runs were
-deleted; its results are in `logs/reports/overnight-2026-12-02.pdf` (local, not in git), whose
-version numbers refer to that old series.
+TorNet paper's width, ~4.7 M parameters). The earlier 64-filter series, its MLflow runs and its
+local report were deleted.
+
+On 2026-12-04 the MLflow runs of v1–v3 (and every non-v4 run) were deleted at the user's request,
+so their run ids below no longer resolve; the results in the table are the record. v4 and its
+seeds 1–5 are kept, in MLflow and locally, as the temporal model's comparison group.
 
 Rules:
 
 - **A version is never edited after it has run.** A change, however small, is a new file with the
   next number. That keeps every result traceable to the exact config that produced it.
+  One exception was made: on 2026-12-03 the sample cache moved from the home directory to
+  `/opt/tornet_cache`, and `cache_dir` in v1–v4 was updated to match. That is a file location
+  only; the cached data, and so the results, are unchanged. The MLflow params of those runs still
+  show the old path.
 - **`job_name` is the file name without `.json`**, so the MLflow run, the checkpoint directory and
   the file match.
 - **Add a row below** when a version runs, and fill in its result when it finishes.
@@ -25,7 +32,7 @@ Rules:
 
 ## Seed runs
 
-v4 was re-run with seeds 1–5 (`deepnado -c config/versions/v4_dropout0.1.json -s N`, job names
+v4 was re-run with seeds 1–5 (`deepnado -c config/baseline/v4_dropout0.1.json -s N`, job names
 `v4_dropout0.1_seed<N>`) to compare with the paper's 5-seed mean. The comparison and full write-up
 are in [`docs/baseline/baseline-report.pdf`](../../docs/baseline/baseline-report.pdf).
 

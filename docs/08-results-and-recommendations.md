@@ -22,7 +22,7 @@ and the temporal work below.
 ## The runs
 
 The configs and their results are listed in
-[`config/versions/README.md`](../config/versions/README.md), and every run is in the MLflow
+[`config/baseline/README.md`](../config/baseline/README.md), and every run is in the MLflow
 experiment `baseline`.
 
 | Version | Change | Epochs run | Chosen epoch, gap | Test AUCPR | Result |
@@ -56,7 +56,7 @@ go lower at 12 epochs.
 v4 was re-run with seeds 1–5 to compare like-for-like with the paper's 5-seed mean. The full
 write-up, with charts and per-epoch histories, is
 [`baseline/baseline-report.pdf`](baseline/baseline-report.pdf); the per-seed rows are in
-[`config/versions/README.md`](../config/versions/README.md#seed-runs).
+[`config/baseline/README.md`](../config/baseline/README.md#seed-runs).
 
 - **All 5 trained the full 12 epochs** and chose a checkpoint within the gap limit. In seeds 1 and 5
   the gap went over 0.05 in epochs 11–12 (the stop rule fired on the last epoch), so the checkpoint
@@ -152,10 +152,11 @@ Checked on 2026-12-02 (also in [Data pipeline](03-data-pipeline.md#the-four-time
   depending on the scan mode, so a frame's data can be anything from a moment to several minutes
   older than its stamp. The files don't record the actual scan times, so this jitter can't be
   measured from them.
-- **A few samples reuse a scan.** In a random 3,000 samples, 19 (0.6%) had two frames with
-  identical reflectivity and velocity data. In those samples the radar didn't complete a new scan
-  within 5 minutes, so one frame repeats the previous one. The later frame pairs repeat more often
-  (2→3 and 3→4 about 0.3% each, 1→2 about 0.03%).
+- **A few samples reuse a scan.** 1,577 of all 203,133 samples (0.8%) have two consecutive frames
+  with identical reflectivity and velocity data (full count, 2026-12-03; an earlier 3,000-sample
+  estimate gave 0.6%). In those samples the radar didn't complete a new scan within 5 minutes, so
+  one frame repeats the previous one. The later frame pairs repeat more often (1→2: 387 samples,
+  0.19%; 2→3: 783, 0.39%; 3→4: 811, 0.40%).
 - **Most frames are non-tornadic.** 189,276 samples (93%) are 0 on all four frames. The rest
   mostly turn tornadic part-way through (0001: 6,201; 0011: 4,388; 0111: 1,709), and 1,559 are
   tornadic on all four. The training label is the last frame's label, so the earlier frames show
@@ -164,6 +165,9 @@ Checked on 2026-12-02 (also in [Data pipeline](03-data-pipeline.md#the-four-time
 So stacking the frames as channels is sound: the nominal spacing is a fixed 5 minutes, with a few
 minutes of jitter in the actual scan times. A repeated frame just reads as no change and is rare
 enough to leave in.
+
+The design (early vs. late fusion, (2+1)D and ConvLSTM, new config keys, whether the test rig can
+run it, and the experiment plan) is in [Temporal model design](temporal_model/README.md).
 
 ### 4. Add normalization layers to the model
 

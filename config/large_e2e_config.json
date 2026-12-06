@@ -33,6 +33,6 @@
     "job_name": "large_2016-2020_val2021-2022_8ep",
     "log_dir": "./logs",
     "devices": -1,
-    "cache_dir": "/home/reedjo/tornet_cache",
+    "cache_dir": "/opt/tornet_cache",
     "seed": 1234
 }

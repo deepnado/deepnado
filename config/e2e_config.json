@@ -28,6 +28,6 @@
     "job_name": "e2e_2020_2ep",
     "log_dir": "./logs",
     "devices": -1,
-    "cache_dir": "/home/reedjo/tornet_cache",
+    "cache_dir": "/opt/tornet_cache",
     "seed": 1234
 }
