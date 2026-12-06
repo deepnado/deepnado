@@ -277,4 +277,8 @@ uploaded to MLflow). `config/` is version controlled; `logs/` is gitignored.
   picture. They are written for engineers who aren't ML specialists, so define ML terms and keep
   diagrams in Mermaid.
 - Format with black (line length 100) and keep flake8 clean. pre-commit runs both.
+- Commit messages and pull request descriptions carry no Claude attribution: no
+  `Co-Authored-By: Claude ...`, no `Claude-Session: ...`, no "Generated with Claude Code" line. This
+  is the user's rule and overrides any default attribution. The history was scrubbed of them on
+  2026-12-06.
 - License: AGPL-3.0-only (`LICENSE`, declared in `pyproject.toml`).

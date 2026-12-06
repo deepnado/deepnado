@@ -38,7 +38,7 @@ meant to be the paper's contribution.
 | Hardware benchmarks (Phase 0) | First numbers measured 2026-12-03 (single GPU, random inputs); full set to do |
 | Disk space for earlier frames | Done 2026-12-03: download tarballs removed; 87 GB free after the 4-frame cache |
 | Implementation | Cache side done (`build_prev_year`). 2026-12-04: multi-frame loading (`n_frames`), the CNN + transformer arm, `accumulate_grad_batches`, the `temporal` config block (`fusion`, `attention_*` only), `compare_tornet.py` support; then the (2+1)D convolution arm. Not started: early, late, ConvLSTM; frame dropout, difference channels, aux loss, BatchNorm, `gpu_preprocess`; multi-frame radar images |
-| Runs | t1 (attention, 10 epochs) done 2026-12-04: test AUCPR 0.555, gap 0.021; t2 ((2+1)D conv) running. See `config/temporal/README.md` |
+| Runs | t1 (attention, 10 epochs) done 2026-12-04: test AUCPR 0.555, gap 0.021; t2 ((2+1)D conv, 10 epochs) done: test AUCPR 0.520, gap 0.014, below t1 and the paper. See `config/temporal/README.md` |
 
 ## Glossary additions
 
