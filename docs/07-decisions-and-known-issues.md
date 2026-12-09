@@ -110,6 +110,9 @@ a fix.
 
 | Issue | Where | Effect |
 | --- | --- | --- |
+| Attention arm's default start swamps the CNN features | `AttentionFusion` with `attention_identity_init` false (t1–t6): default-initialized transformer layers plus a final LayerNorm | Block 4 starts from mostly random input; slow, seed-dependent starts (t6: ±0.040 over seeds against v4's ±0.008). Fixed for new runs by `attention_identity_init: true` (t7); kept as the default so t1–t6 rebuild |
+| Weight decay applies to LayerNorm and the time embedding | `configure_optimizers` passes every parameter to AdamW | Usually these are excluded; minor |
+| No gradient clipping | `pl.Trainer` is built without `gradient_clip_val` | Standard for transformers; not yet tested here |
 | `head` is validated but not used | `trainer.py` hard-codes global max pooling | Only `"maxpool"` exists, so harmless for now |
 | `hinge` and `mae` losses don't work from `train()` | `_compute_loss` rejects sample weights for non-`cce` losses, and `train()` always passes weights | Training fails at the first step. `hinge` would also need labels in {−1, 1}. |
 | `deepnado` without `-c` crashes | `DeepNadoEntry.run` reads `_training_config_path`, which is only set when `-c` is given | `AttributeError` instead of a usage message |

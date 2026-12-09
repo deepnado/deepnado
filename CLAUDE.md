@@ -52,7 +52,13 @@ this machine. Use them for test runs, and put every new config there too (not in
   plot test score by epoch with `scripts/epoch_curve.py --no-paper`; by the user's choice it is not
   compared with the paper or the other runs (no `compare_tornet.py` pass).
   `t6_attention_4f_10ep_nostop.json` is t1 with the early stop off and every epoch kept, run over
-  seeds 1–5 to see how the late gap varies by seed (`seed_curves.py`).
+  seeds 1–5 to see how the late gap varies by seed (`seed_curves.py`): ±0.040 test AUCPR over
+  seeds against v4's ±0.008. The cause found: the transformer's default start swamps the CNN
+  features (updates 2–5× their size, plus a final LayerNorm). `temporal.attention_identity_init`
+  (default false, so t1–t6 rebuild) zeroes each layer's output projections and drops the final
+  norm, so the model starts as the baseline on the latest frame;
+  `t7_attention_4f_10ep_identity_init.json` is t6 with it on. The (2+1)D conv arm is no longer
+  being evaluated (user's choice).
 - `config/large_e2e_config.json`: larger run, 8 epochs on train 2016–2020, validated on test
   2021–2022 (~4 min/epoch on the 6 GPUs).
 - `config/baseline/vN_<description>.json`: the single-frame baseline's full runs (the folder was
@@ -112,6 +118,8 @@ uploaded to MLflow). `config/` is version controlled; `logs/` is gitignored.
   `temporal.fusion: "attention"`): blocks 1–3 per frame with shared
   weights, a pre-norm `TransformerEncoder` over all frames' block-3 tokens plus a learned time
   embedding, then the latest frame's tokens through block 4 and the head (`[B, 1, 8, 15]`).
+  `attention_identity_init` zeroes each encoder layer's `self_attn.out_proj` and `linear2` and
+  drops the final LayerNorm (`transformer.norm` is None), so the transformer starts as the identity.
   `Conv3dFusion(TornadoLikelihood)`, the (2+1)D convolution (`temporal.fusion: "conv3d"`, no other
   keys): in blocks 1–2 each CoordConv layer runs per frame and is followed by a `Conv3d` (3, 1, 1)
   across frames + ReLU, initialized to the identity; after block 2 a 1×1 conv merges the T maps;

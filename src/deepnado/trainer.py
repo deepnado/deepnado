@@ -346,6 +346,7 @@ def build_model(config):
             attention_layers=temporal["attention_layers"],
             attention_heads=temporal["attention_heads"],
             attention_dropout=temporal["attention_dropout"],
+            attention_identity_init=temporal["attention_identity_init"],
             **common,
         )
     if temporal["fusion"] == "conv3d":
@@ -507,6 +508,10 @@ def _validate_attention(config, temporal):
     layers = temporal.setdefault("attention_layers", TEMPORAL_DEFAULTS["attention_layers"])
     heads = temporal.setdefault("attention_heads", TEMPORAL_DEFAULTS["attention_heads"])
     drop = temporal.setdefault("attention_dropout", TEMPORAL_DEFAULTS["attention_dropout"])
+    identity = temporal.setdefault(
+        "attention_identity_init", TEMPORAL_DEFAULTS["attention_identity_init"]
+    )
+    assert isinstance(identity, bool), "temporal.attention_identity_init must be true or false."
     for name, value in (("attention_layers", layers), ("attention_heads", heads)):
         assert (
             isinstance(value, int) and not isinstance(value, bool) and value >= 1
@@ -521,7 +526,12 @@ def _validate_attention(config, temporal):
 # Fusions implemented so far, each with the temporal keys it takes besides "fusion". The design
 # (docs/temporal_model/) also plans early, late and convlstm.
 FUSIONS = {
-    "attention": ["attention_layers", "attention_heads", "attention_dropout"],
+    "attention": [
+        "attention_layers",
+        "attention_heads",
+        "attention_dropout",
+        "attention_identity_init",
+    ],
     "conv3d": [],
 }
 TEMPORAL_DEFAULTS = {
@@ -529,6 +539,10 @@ TEMPORAL_DEFAULTS = {
     "attention_layers": 2,
     "attention_heads": 4,
     "attention_dropout": 0.1,
+    # False (t1-t6, and every checkpoint saved before the key existed) keeps the original model:
+    # default-initialized layers and a final LayerNorm. True starts the transformer as the
+    # identity; see AttentionFusion.
+    "attention_identity_init": False,
 }
 
 

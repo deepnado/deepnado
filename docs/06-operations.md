@@ -181,6 +181,7 @@ name.
 | `temporal.attention_layers` | `attention` only, no (default 2) | int ≥ 1 | Transformer encoder layers |
 | `temporal.attention_heads` | no (default 4) | int dividing 4 × `start_filters` | Attention heads |
 | `temporal.attention_dropout` | no (default 0.1) | 0 ≤ x < 1 | Dropout inside the transformer |
+| `temporal.attention_identity_init` | no (default false) | bool | Start the transformer as the identity: zero each layer's output projections and drop the final LayerNorm, so the model starts as the baseline on the latest frame. False rebuilds t1–t6 and their checkpoints unchanged |
 | `accumulate_grad_batches` | no (default 1) | int ≥ 1 | Batches per weight update; with a halved `batch_size`, keeps the samples per update when memory is short |
 | `mlflow_name` | yes | str | MLflow experiment name |
 | `job_name` | yes | non-empty str | MLflow run name and checkpoint subdirectory |

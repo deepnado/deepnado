@@ -196,6 +196,8 @@ architectures are implemented, chosen by `temporal.fusion`:
 - `"attention"` (CNN + transformer): the baseline's blocks 1–3 run on every frame with shared
   weights, a 2-layer transformer attends across all frames and positions of the block-3 feature
   maps, and the latest frame's features go on through block 4 and the head.
+  `attention_identity_init` (default false, as in t1–t6) starts the transformer as the identity,
+  so the model starts as the baseline on the latest frame; use it for new runs.
 - `"conv3d"` ((2+1)D convolution): in blocks 1–2, every 3×3 layer runs on each frame and is followed
   by a convolution across the frames (starting as a pass-through); a 1×1 convolution then merges
   the frames, and blocks 3–4 and the head run as in the baseline. It takes no other keys.
@@ -203,7 +205,7 @@ architectures are implemented, chosen by `temporal.fusion`:
 ```json
 "n_frames": 4,
 "temporal": {"fusion": "attention", "attention_layers": 2, "attention_heads": 4,
-             "attention_dropout": 0.1},
+             "attention_dropout": 0.1, "attention_identity_init": true},
 "batch_size": 16,
 "accumulate_grad_batches": 2
 ```
