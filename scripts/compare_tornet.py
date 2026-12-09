@@ -28,6 +28,7 @@ import argparse
 import glob
 import json
 import multiprocessing
+import os
 from concurrent.futures import ProcessPoolExecutor
 
 import numpy as np
@@ -167,11 +168,28 @@ def scores(probs, labels):
     }
 
 
+def sample_years(dataset, index):
+    """
+    The catalog year of each sample: the cache's year directory (keyed by the catalog's
+    start_time year, as query_catalog selects), or the .nc file's year folder without a cache.
+    """
+    if hasattr(dataset, "items"):  # CachedTornadoDataset: (year dir, row) per sample
+        return np.array([int(os.path.basename(dataset.items[i][0])) for i in index], dtype=int)
+    return np.array(
+        [int(os.path.basename(os.path.dirname(dataset.file_list[i]))) for i in index], dtype=int
+    )
+
+
 def score_shard(shard, n_shards, device, paths, opts):
     """
-    Score every n_shards-th test sample, starting at index shard, with every checkpoint in paths
-    ({name: path}) on device. Returns (sample indices, labels, categories, {name: P(tornado)}).
-    Run one per GPU (see main); shard 0 of 1 scores the whole test split.
+    Score every n_shards-th sample, starting at index shard, with every checkpoint in paths
+    ({name: path}) on device. Returns (sample indices, labels, categories, {name: P(tornado)},
+    years). Run one per GPU (see main); shard 0 of 1 scores the whole set.
+
+    The set is the test split by default. opts may name another: "split" (test or train),
+    "subset" (all, fit or holdout) and "holdout_fraction", as the trainer passes them; the
+    validation set of a val_fraction run is split "train", subset "holdout", holdout_fraction
+    val_fraction.
     """
     models, frames = {}, {}
     for name, path in paths.items():
@@ -181,8 +199,10 @@ def score_shard(shard, n_shards, device, paths, opts):
         TornadoDataLoader()
         .get_dataloader(
             opts["data_root"],
-            "test",
+            opts.get("split", "test"),
             opts["years"],
+            subset=opts.get("subset", "all"),
+            holdout_fraction=opts.get("holdout_fraction", 0.0),
             batch_size=opts["batch_size"],
             workers=0,  # only the dataset is used; the shard's loader below has the workers
             tilt_last=False,  # the model expects [batch, tilt, az, rng]
@@ -219,17 +239,19 @@ def score_shard(shard, n_shards, device, paths, opts):
         np.concatenate(labels),
         np.concatenate(category),
         {k: np.concatenate(v) for k, v in probs.items()},
+        sample_years(dataset, index),
     )
 
 
 def merge_shards(shards):
-    """Put the shards' samples back in the test split's order: (labels, category, {name: probs})."""
+    """Put the shards' samples back in the set's order: (labels, category, {name: probs}, years)."""
     index = np.concatenate([s[0] for s in shards])
     order = np.argsort(index, kind="stable")
     labels = np.concatenate([s[1] for s in shards])[order]
     category = np.concatenate([s[2] for s in shards])[order]
     probs = {name: np.concatenate([s[3][name] for s in shards])[order] for name in shards[0][3]}
-    return labels, category, probs
+    years = np.concatenate([s[4] for s in shards])[order]
+    return labels, category, probs, years
 
 
 def default_devices():
@@ -272,7 +294,7 @@ def main():
         ctx = multiprocessing.get_context("spawn")
         with ProcessPoolExecutor(len(jobs), mp_context=ctx) as pool:
             shards = list(pool.map(score_shard, *zip(*jobs)))
-    labels, category, probs = merge_shards(shards)
+    labels, category, probs, years = merge_shards(shards)
 
     results = {}
     for view, drop in VIEWS.items():
@@ -301,7 +323,7 @@ def main():
                 f,
                 indent=2,
             )
-        np.savez(args.out + ".npz", labels=labels, category=category, **probs)
+        np.savez(args.out + ".npz", labels=labels, category=category, years=years, **probs)
 
 
 if __name__ == "__main__":

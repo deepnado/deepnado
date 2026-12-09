@@ -28,13 +28,28 @@ build functional code blocks prior to integration with the package command line 
    `base='logs/<job>_seed*/*/checkpoints/best-*.ckpt'`) form a group: each is scored as NAME#1,
    NAME#2, ..., then the group is summarized as mean ± sample standard deviation next to the
    paper's 5-seed CNN result. Pair it with `deepnado -s N` to run the seeds.
-5. baseline_report.py - Builds the PDF report for a multi-seed baseline (e.g.
+5. epoch_curve.py - Scores every epoch checkpoint of one run (trained with `save_every_epoch`) on
+   the test split and on the validation set (the held-out train episodes), each over the run's
+   own years, reusing compare_tornet.py's parallel scoring. Writes the metrics overall, per paper
+   view and per year (`<out>.csv`, `<out>.json`), the per-sample probabilities
+   (`<out>_<set>.npz`), and three figures: AUCPR by epoch for training (from MLflow), validation
+   and test next to the paper's CNN (`_aucpr.png`; `--no-paper` leaves the paper out), test AUC-PD by epoch in the three paper views
+   (`_views.png`) and AUCPR by year and epoch (`_years.png`):
+   `python scripts/epoch_curve.py -d /opt/tornet_data --cache-dir /opt/tornet_cache
+   --run-dir logs/<job>/<run id> --out logs/epoch_curve/<name>`.
+6. seed_curves.py - Plots several seeds of one config epoch by epoch: every seed's
+   train/validation gap on one chart with the gap limit (`<out>_gap.png`), and one panel per seed
+   with its training, validation and (from `epoch_curve.py --out` JSON, if given) test AUCPR
+   (`<out>_aucpr.png`), plus `<out>.csv`. The curves come from each run's MLflow history:
+   `python scripts/seed_curves.py --runs 'logs/<job>_seed*/*/' --epoch-curves
+   'logs/epoch_curve/<name>_seed*.json' --out logs/seed_curves/<name>`.
+7. baseline_report.py - Builds the PDF report for a multi-seed baseline (e.g.
    `docs/baseline/baseline-report.pdf`) from a config, a seed group's `compare_tornet.py --out`
    files and the seeds' MLflow runs (found from the run id in each checkpoint path). The PDF is
    self-contained: no MLflow links. Needs `pip install -e .[report]`:
    `python scripts/baseline_report.py -c config/baseline/v4_dropout0.1.json --compare
    logs/compare/v4_seeds --group v4 -o docs/baseline/baseline-report.pdf`.
-6. verify_cache.py - Checks a 4-frame sample cache (`deepnado-cache --frames 4`) for correctness and
+8. verify_cache.py - Checks a 4-frame sample cache (`deepnado-cache --frames 4`) for correctness and
    integrity, one worker per split/year: completion markers and no leftover `.partial` files, the
    last-frame files not rewritten, row counts, order, shapes and dtypes, per-frame labels and times
    (300 s apart), every row read for unwritten frames or inf values, and a random sample of rows

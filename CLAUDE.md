@@ -43,7 +43,16 @@ this machine. Use them for test runs, and put every new config there too (not in
   (never edit after a run, `job_name` = file name, index and results in its README), MLflow
   experiment `temporal`. Numbered in run order, not by the experiment plan's draft names: the first
   is `t1_attention_4f_10ep.json` (v4 + 4 frames + the CNN + transformer, batch 16 × accumulate 2, 10 epochs instead of 12 by the
-  user's choice for a first run). `t2_conv3d_4f_10ep.json` is t1 with `temporal.fusion: "conv3d"`.
+  user's choice for a first run). `t2_conv3d_4f_10ep.json` is t1 with `temporal.fusion: "conv3d"` (test AUCPR 0.520, below t1). t1's
+  5 seeds overfit late (two over the gap by up to 0.020) and were purged on 2026-12-06;
+  `t3_attention_4f_10ep_lr2e-4.json` is t1 with learning rate 2e-4 instead of 3e-4 (overfit more:
+  AdamW's effective weight decay scales with the rate); `t4_attention_4f_10ep_lr4e-4.json` uses 4e-4 (test AUCPR
+  0.568, best so far, late gap unchanged). `t5_attention_4f_15ep_every_epoch.json` is an overfitting
+  study, not a candidate: t1 with 15 epochs, `stop_after_gap_epochs` 0 and `save_every_epoch`, to
+  plot test score by epoch with `scripts/epoch_curve.py --no-paper`; by the user's choice it is not
+  compared with the paper or the other runs (no `compare_tornet.py` pass).
+  `t6_attention_4f_10ep_nostop.json` is t1 with the early stop off and every epoch kept, run over
+  seeds 1–5 to see how the late gap varies by seed (`seed_curves.py`).
 - `config/large_e2e_config.json`: larger run, 8 epochs on train 2016–2020, validated on test
   2021–2022 (~4 min/epoch on the 6 GPUs).
 - `config/baseline/vN_<description>.json`: the single-frame baseline's full runs (the folder was
@@ -136,7 +145,9 @@ uploaded to MLflow). `config/` is version controlled; `logs/` is gitignored.
   MLflow params flatten it as `temporal.<key>` (`flatten_params`). `accumulate_grad_batches` goes
   to the Lightning `Trainer`. `train()` logs only to MLflow (TensorBoard was dropped): metrics,
   the config as params, and, with `mlflow_log_checkpoints` (default on), the best and last
-  checkpoints as artifacts. `validation_step`/`test_step` return `{"loss", "probs", "maps"}` for
+  checkpoints as artifacts. `save_every_epoch` (default off) adds `every_epoch_checkpoint_callback`,
+  which keeps `epochNN.ckpt` for every epoch (uploaded as saved); it must come after the best
+  callback, since `trainer.test(ckpt_path="best")` uses the first. `validation_step`/`test_step` return `{"loss", "probs", "maps"}` for
   the visuals callback.
 - `visuals.py`: `MlflowVisuals` (a Lightning callback, on unless `log_visuals` is false) collects
   per-sample probabilities during validation/test, gathers them across DDP ranks, and on rank 0
@@ -157,7 +168,12 @@ uploaded to MLflow). `config/` is version controlled; `logs/` is gitignored.
   across every GPU (`--devices`, one spawned process each, `score_shard`/`merge_shards` restore the
   sample order), and lists single checkpoints next to the paper too. By the user's choice, temporal
   runs are scored on their own against the paper (no v4 group re-scored alongside).
-  `verify_cache.py` checks a 4-frame cache against its metadata and the `.nc`
+  `epoch_curve.py` scores every `epochNN.ckpt` of one run on the test split and the validation
+  set (`score_shard` takes `split`/`subset`/`holdout_fraction` in its options and returns each
+  sample's year), overall, per view and per year, and plots score against epoch (with the MLflow
+  training curve and the paper's CNN; `--no-paper` leaves the paper out). `seed_curves.py` plots
+  several seeds' MLflow curves by epoch: every seed's gap on one chart, and per-seed AUCPR panels
+  (test from `epoch_curve.py` JSON). `verify_cache.py` checks a 4-frame cache against its metadata and the `.nc`
   files (run it after `deepnado-cache --frames 4`; the full check on 2026-12-03 found no problems).
   `baseline_report.py` (needs the `report` extra) turns a seed group's compare output plus the
   seeds' MLflow histories into a self-contained PDF (no MLflow links or server settings in it):

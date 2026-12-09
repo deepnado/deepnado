@@ -94,6 +94,22 @@ single checkpoint gets its own row there too. It splits the test set across ever
 default all; `--workers` loader workers per device). Temporal runs are scored on their own against
 the paper; the v4 seeds' scores are already in `logs/compare/v4_seeds.*`.
 
+For a run trained with `save_every_epoch`, score every epoch on the test and validation sets and
+plot it (figures and tables in `logs/epoch_curve/`):
+
+```bash
+python scripts/epoch_curve.py -d /opt/tornet_data --cache-dir /opt/tornet_cache \
+    --run-dir logs/<job_name>/<run id> --out logs/epoch_curve/<name>
+```
+
+For several seeds of one config, plot every seed's gap by epoch on one chart, and each seed's
+AUCPR curves (test too, from the seeds' `epoch_curve.py` output):
+
+```bash
+python scripts/seed_curves.py --runs 'logs/<job_name>_seed*/*/' \
+    --epoch-curves 'logs/epoch_curve/<name>_seed*.json' --out logs/seed_curves/<name>
+```
+
 To write that up as a PDF (setup, differences from the paper, how the config was chosen, each
 seed's training curves, and the comparison with significance tests), install the `report` extra
 and run:
@@ -173,6 +189,7 @@ name.
 | `mlflow_s3_endpoint_url` | no | str | S3/MinIO endpoint for artifact uploads; sets `$MLFLOW_S3_ENDPOINT_URL` unless already set |
 | `log_visuals` | no (default `true`) | bool | Log charts and radar images each validation epoch |
 | `mlflow_log_checkpoints` | no (default `true`) | bool | Upload best and last checkpoints when training ends |
+| `save_every_epoch` | no (default `false`) | bool | Also keep every epoch's checkpoint (`epochNN.ckpt`, ~67 MB each; uploaded to MLflow as saved), for `scripts/epoch_curve.py` |
 | `devices` | yes | `-1` or list of GPU ids | `-1` uses all GPUs |
 
 ## Outputs
@@ -227,7 +244,9 @@ pre-commit install                      # runs both on commit
 | `test_holdout.py` | Episode-level holdout is whole-episode and stable; `train()` keeps and tests the best checkpoint and uploads checkpoints and images |
 | `test_visuals.py` | Charts and radar images render (including edge cases); worst-case selection and DDP padding |
 | `test_baseline.py` | Same-padding max pool downsamples; model uses channels-first layout |
-| `test_trainer.py` | Final batch of size 1, sample-weighted loss, per-step LR decay |
+| `test_trainer.py` | Final batch of size 1, sample-weighted loss, per-step LR decay; every-epoch checkpoints beside the best |
+| `test_epoch_curve.py` | `scripts/epoch_curve.py`: every epoch scored on the sample data, per year; the figures drawn |
+| `test_seed_curves.py` | `scripts/seed_curves.py`: seed labels, the per-seed table with test scores from `epoch_curve.py` JSON, the figures |
 | `test_temporal.py` | CNN + transformer and (2+1)D shapes and frame use; the (2+1)D arm starts by reading each frame like the baseline; keys for another fusion rejected; 1 frame still builds the baseline; temporal config rules; multi-frame loader and cache match the `.nc` files; the azimuth shift moves all frames alike; a fit with gradient accumulation; `compare_tornet.py` rebuilds temporal checkpoints |
 | `test_version.py` | Package version string |
 

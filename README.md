@@ -115,6 +115,7 @@ See [`example_train_config.json`](src/deepnado/config/example_train_config.json)
 | `mlflow_s3_endpoint_url` | Optional. S3/MinIO endpoint for MLflow artifact uploads, e.g. `http://host:9000`. Sets `$MLFLOW_S3_ENDPOINT_URL` unless it's already set. |
 | `log_visuals` | Optional, default `true`. Log charts and radar images to MLflow (see below). |
 | `mlflow_log_checkpoints` | Optional, default `true`. Upload the best and last checkpoints to MLflow when training ends. |
+| `save_every_epoch` | Optional, default `false`. Also keep a checkpoint of every epoch (`epochNN.ckpt`, ~67 MB each, uploaded to MLflow as saved), for `scripts/epoch_curve.py`. |
 | `devices` | `-1` uses every available device; a list such as `[0, 1]` picks specific GPUs |
 
 Everything is logged to MLflow. Each epoch logs loss, AUC, AUCPR, accuracy, precision, recall,
@@ -137,7 +138,9 @@ isn't overfitting, that is, where `train_AUCPR` is at most `max_train_val_gap` (
 used rather than AUC because tornadoes are only ~6% of samples. The gap is logged every epoch
 (`train_val_gap`), and MLflow records the chosen checkpoint (`best_checkpoint`, `best_epoch` and
 `gap_limit_met` tags, `best_val_AUCPR` and `best_train_val_gap` metrics). Both checkpoints are
-uploaded to the run's artifacts when training ends (`mlflow_log_checkpoints`).
+uploaded to the run's artifacts when training ends (`mlflow_log_checkpoints`). With
+`save_every_epoch`, every epoch's checkpoint is kept too, and `scripts/epoch_curve.py` scores each
+one on the test and validation sets and plots score against epoch.
 
 To save time, training stops early once the gap has been over the limit for
 `stop_after_gap_epochs` epochs in a row (default 2; 0 turns it off). The best within-limit
@@ -244,6 +247,8 @@ deepnado/
 ├── scripts/                      # developer scratch scripts (not packaged)
 │   ├── run_detached.sh           # run a long job detached, log to logs/runs/
 │   ├── compare_tornet.py         # score checkpoints with the TorNet paper's metrics and views
+│   ├── epoch_curve.py            # score every epoch of a run on test and validation; plot it
+│   ├── seed_curves.py            # several seeds by epoch: the gap of each, and their AUCPR
 │   ├── baseline_report.py        # multi-seed baseline vs. the paper, as a PDF
 │   └── gpu_telemetry.sh          # log GPU power/temp and system health to logs/telemetry/
 ├── pyproject.toml, setup.py, requirements.txt, VERSION.txt

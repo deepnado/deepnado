@@ -431,8 +431,8 @@ def validate_log_config(config):
     assert s3_endpoint is None or (
         isinstance(s3_endpoint, str) and s3_endpoint.strip() != ""
     ), "mlflow_s3_endpoint_url must be a non-empty string (or omitted)."
-    for key in ("log_visuals", "mlflow_log_checkpoints"):
-        assert isinstance(config.get(key, True), bool), f"{key} must be true or false."
+    for key in ("log_visuals", "mlflow_log_checkpoints", "save_every_epoch"):
+        assert isinstance(config.get(key, False), bool), f"{key} must be true or false."
     lr_schedule = config.get("lr_schedule", "exponential")
     assert lr_schedule in LR_SCHEDULES, f"lr_schedule must be one of {LR_SCHEDULES}"
     if lr_schedule == "exponential":
@@ -563,6 +563,24 @@ def best_checkpoint_callback(dirpath=None):
     )
 
 
+def every_epoch_checkpoint_callback(dirpath=None):
+    """
+    Keeps a checkpoint of every epoch (epochNN.ckpt, NN counted from 0 like the best checkpoint's
+    name), for scoring each epoch afterwards (scripts/epoch_curve.py). Used with save_every_epoch;
+    it sits beside best_checkpoint_callback, which still chooses the checkpoint that gets tested.
+    With mlflow_log_checkpoints on, MLflow uploads each one as it is saved (~67 MB at 48 filters).
+    """
+    return pl.callbacks.ModelCheckpoint(
+        dirpath=dirpath,
+        monitor=None,
+        save_top_k=-1,
+        every_n_epochs=1,
+        save_on_train_epoch_end=True,
+        filename="epoch{epoch:02d}",
+        auto_insert_metric_name=False,
+    )
+
+
 def report_best_checkpoint(model, checkpoint):
     """
     The chosen epoch's scores, from the checkpoint file and the model's per-epoch record:
@@ -679,12 +697,15 @@ def train(logger, data_root, training_config, seed=None):
     mlflow_logger.log_hyperparams(flatten_params(config))
     # <log_dir>/<job_name>/<MLflow run id>/checkpoints. Only rank 0 has the run id; Lightning
     # broadcasts rank 0's dirpath to the other ranks in ModelCheckpoint.setup.
-    checkpoint = best_checkpoint_callback(
-        os.path.join(
-            config["log_dir"], config["job_name"], str(mlflow_logger.run_id), "checkpoints"
-        )
+    ckpt_dir = os.path.join(
+        config["log_dir"], config["job_name"], str(mlflow_logger.run_id), "checkpoints"
     )
+    checkpoint = best_checkpoint_callback(ckpt_dir)
+    # The best-checkpoint callback must come first: trainer.test(ckpt_path="best") uses the
+    # first ModelCheckpoint in the list.
     callbacks = [pl.callbacks.LearningRateMonitor(logging_interval="epoch"), checkpoint]
+    if config.get("save_every_epoch", False):
+        callbacks.append(every_epoch_checkpoint_callback(ckpt_dir))
     if config.get("log_visuals", True):
         callbacks.append(MlflowVisuals(mlflow_logger, gallery_dataset=val_loader.dataset))
     trainer = pl.Trainer(

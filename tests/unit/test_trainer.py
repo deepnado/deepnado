@@ -259,10 +259,16 @@ class _ScriptedScores(LightningWrapper):
         return torch.optim.SGD([self.w], lr=0.1)
 
 
-def _fit_scripted(tmp_path, train_scores, val_scores, max_gap=None, stop_after=None):
+def _fit_scripted(
+    tmp_path, train_scores, val_scores, max_gap=None, stop_after=None, every_epoch=False
+):
     from torch.utils.data import DataLoader, TensorDataset
 
-    from deepnado.trainer import best_checkpoint_callback, report_best_checkpoint
+    from deepnado.trainer import (
+        best_checkpoint_callback,
+        every_epoch_checkpoint_callback,
+        report_best_checkpoint,
+    )
 
     config = _load_config()
     config["start_filters"] = 4
@@ -278,11 +284,13 @@ def _fit_scripted(tmp_path, train_scores, val_scores, max_gap=None, stop_after=N
         devices=1,
         max_epochs=len(val_scores),
         logger=False,
-        callbacks=[checkpoint],
+        callbacks=[checkpoint]
+        + ([every_epoch_checkpoint_callback(str(tmp_path))] if every_epoch else []),
         enable_progress_bar=False,
         num_sanity_val_steps=0,
     )
     trainer.fit(module, train_dataloaders=loader, val_dataloaders=loader)
+    assert trainer.checkpoint_callback is checkpoint  # what trainer.test(ckpt_path="best") uses
     return module, checkpoint, report_best_checkpoint(module, checkpoint)
 
 
@@ -338,3 +346,23 @@ def test_early_stop_can_be_disabled(tmp_path):
     module, _, best = _fit_scripted(tmp_path, train, val, stop_after=0)
     assert module.stopped_on_gap_epoch is None and sorted(module.epoch_scores) == [0, 1, 2]
     assert best["epoch"] == 2 and not best["within_gap_limit"]
+
+
+def test_every_epoch_is_saved_beside_the_best(tmp_path):
+    # An overfitting run with the stop off (t5's setup): every epoch is kept, and the best
+    # checkpoint is still the best within the gap limit.
+    val = [0.50, 0.60, 0.62, 0.61]
+    train = [0.50, 0.62, 0.70, 0.75]
+    module, checkpoint, best = _fit_scripted(tmp_path, train, val, stop_after=0, every_epoch=True)
+    files = sorted(os.listdir(tmp_path))
+    assert [f for f in files if f.startswith("epoch")] == [f"epoch{i:02d}.ckpt" for i in range(4)]
+    assert "last.ckpt" in files and sum(f.startswith("best-") for f in files) == 1
+    assert best["epoch"] == 1 and module.stopped_on_gap_epoch is None
+    assert torch.load(tmp_path / "epoch02.ckpt", weights_only=False)["epoch"] == 2
+
+
+def test_save_every_epoch_must_be_a_bool():
+    config = _load_config()
+    assert validate_log_config({**config, "save_every_epoch": True})["save_every_epoch"]
+    with pytest.raises(AssertionError):
+        validate_log_config({**config, "save_every_epoch": "yes"})

@@ -86,3 +86,5 @@ def test_shards_merge_to_the_single_device_result(tmp_path):
     np.testing.assert_array_equal(split[0], whole[0])
     np.testing.assert_array_equal(split[1], whole[1])
     np.testing.assert_allclose(split[2]["m"], whole[2]["m"], rtol=1e-5)
+    np.testing.assert_array_equal(split[3], whole[3])
+    assert (whole[3] == 2020).all()  # each sample's catalog year

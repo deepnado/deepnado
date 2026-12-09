@@ -194,6 +194,13 @@ metrics), and both files (~97 MB each) are uploaded to the run's artifacts, so a
 retrieved from MLflow without access to the training machine. Set `mlflow_log_checkpoints: false`
 to skip the upload.
 
+To see how the model changes over a whole run, set `save_every_epoch: true`: every epoch's
+checkpoint is then kept as `epochNN.ckpt` (counted from 0), beside the best and last, and uploaded
+to MLflow as it is saved. `scripts/epoch_curve.py` scores each of them on the test split and the
+validation set, per year too, and plots score against epoch. Paired with `stop_after_gap_epochs: 0`
+(no early stop) this shows what happens past the point where the gap rule would act: config
+`config/temporal/t5_attention_4f_15ep_every_epoch.json` is such a study.
+
 ## Honest scores: validation vs. test
 
 Picking the best of N epochs by validation score is itself a form of fitting: the winning epoch is
