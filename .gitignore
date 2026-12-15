@@ -16,3 +16,6 @@ __pycache__
 .coverage
 .mnemosyne
 .mac
+
+# Locally built temporal reports (not committed)
+docs/temporal_model/t7-report.pdf

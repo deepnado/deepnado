@@ -252,6 +252,8 @@ deepnado/
 │   ├── epoch_curve.py            # score every epoch of a run on test and validation; plot it
 │   ├── seed_curves.py            # several seeds by epoch: the gap of each, and their AUCPR
 │   ├── baseline_report.py        # multi-seed baseline vs. the paper, as a PDF
+│   ├── paper_plots.py            # a seed group vs. the paper: metric grid, PR curves, by epoch
+│   ├── temporal_report.py        # multi-seed temporal run vs. the paper, as a PDF
 │   └── gpu_telemetry.sh          # log GPU power/temp and system health to logs/telemetry/
 ├── pyproject.toml, setup.py, requirements.txt, VERSION.txt
 ├── CLAUDE.md                     # guidance for Claude Code
@@ -263,7 +265,7 @@ deepnado/
 ```bash
 pip install -e .[test]        # pytest, black, flake8, coverage, pre-commit
 pip install -e .[plotting]    # PyQt5 for interactive plots
-pip install -e .[report]      # reportlab, scipy for scripts/baseline_report.py
+pip install -e .[report]      # reportlab, scipy for scripts/baseline_report.py, temporal_report.py
 pre-commit install            # run black + flake8 on every commit
 
 pytest                        # run the tests

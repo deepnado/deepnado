@@ -181,7 +181,11 @@ uploaded to MLflow). `config/` is version controlled; `logs/` is gitignored.
   sample's year), overall, per view and per year, and plots score against epoch (with the MLflow
   training curve and the paper's CNN; `--no-paper` leaves the paper out). `seed_curves.py` plots
   several seeds' MLflow curves by epoch: every seed's gap on one chart, and per-seed AUCPR panels
-  (test from `epoch_curve.py` JSON). `verify_cache.py` checks a 4-frame cache against its metadata and the `.nc`
+  (test from `epoch_curve.py` JSON). `paper_plots.py` plots a seed group's compare output against
+  the paper (metric grid with Welch p-values, PR curves, test score by epoch), and
+  `temporal_report.py` (`report` extra) builds a temporal seed group's PDF from those figures;
+  `t7`'s is built locally to `docs/temporal_model/t7-report.pdf` (gitignored, not committed; seeds 6–10 beat the paper on AUC-PD and AUC in
+  all three views, seed spread ±0.010). `verify_cache.py` checks a 4-frame cache against its metadata and the `.nc`
   files (run it after `deepnado-cache --frames 4`; the full check on 2026-12-03 found no problems).
   `baseline_report.py` (needs the `report` extra) turns a seed group's compare output plus the
   seeds' MLflow histories into a self-contained PDF (no MLflow links or server settings in it):
