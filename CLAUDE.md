@@ -185,7 +185,13 @@ uploaded to MLflow). `config/` is version controlled; `logs/` is gitignored.
   the paper (metric grid with Welch p-values, PR curves, test score by epoch), and
   `temporal_report.py` (`report` extra) builds a temporal seed group's PDF from those figures;
   `t7`'s is built locally to `docs/temporal_model/t7-report.pdf` (gitignored, not committed; seeds 6–10 beat the paper on AUC-PD and AUC in
-  all three views, seed spread ±0.010). `verify_cache.py` checks a 4-frame cache against its metadata and the `.nc`
+  all three views, seed spread ±0.010). `frame_ablation.py` scores temporal checkpoints as trained
+  and with the earlier frames replaced by copies of the latest one (t7: test AUC-PD 0.553 → 0.513,
+  below v4's 0.524; `logs/compare/t7_frame_ablation.*`). `paper_figures.py` makes the paper's
+  figures and `stats.json` from saved outputs only (it rebuilds the compare files' sample order with
+  `query_catalog(test, 2013–2022, 1234)` to join EF ratings and frame labels, and stops on a
+  mismatch), and `temporal_paper.py` (`report` extra, Liberation Serif fonts) builds the paper,
+  `docs/paper/deepnado-temporal-paper.pdf`, with the text in the script. `verify_cache.py` checks a 4-frame cache against its metadata and the `.nc`
   files (run it after `deepnado-cache --frames 4`; the full check on 2026-12-03 found no problems).
   `baseline_report.py` (needs the `report` extra) turns a seed group's compare output plus the
   seeds' MLflow histories into a self-contained PDF (no MLflow links or server settings in it):
@@ -285,7 +291,10 @@ uploaded to MLflow). `config/` is version controlled; `logs/` is gitignored.
   the TorNet reference paper in `docs/references/aies-AIES-D-24-0006.1.pdf` (AMS AIES journal
   format: title block, abstract, numbered sections, numbered figures and tables with captions,
   references). This is the user's requirement. The plain baseline report from
-  `scripts/baseline_report.py` is not that format.
+  `scripts/baseline_report.py` is not that format. The paper is `docs/paper/` (built by
+  `scripts/temporal_paper.py`): two columns, full-width floats at the top of the next page, no AMS
+  journal name, DOI or copyright (it is a preprint), Akele Knecht Reed credited as subject-matter
+  expert in the acknowledgments. Edit its text in the script and rebuild; don't edit numbers by hand.
 - Keep the docs up to date. Any change to behaviour, config keys, commands, file layout or
   dependencies must update `README.md` (including its "Repository layout" tree) and this file in the
   same change. Docs that no longer match the code count as a bug.

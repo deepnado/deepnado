@@ -225,6 +225,7 @@ deepnado/
 ├── docs/                         # system design docs, latest results (start at docs/README.md)
 │   ├── baseline/                 # PDF report: the single-frame baseline vs. the TorNet paper
 │   ├── hardware/                 # training machines: test rig inventory, power caps
+│   ├── paper/                    # the academic paper: TorNet CNN, our baseline, the temporal model
 │   ├── temporal_model/           # design of the multi-frame (temporal) model
 │   └── references/               # papers the results are compared against (TorNet, AIES 2025)
 ├── logs/                         # local checkpoints (log_dir "./logs"); gitignored
@@ -254,6 +255,9 @@ deepnado/
 │   ├── baseline_report.py        # multi-seed baseline vs. the paper, as a PDF
 │   ├── paper_plots.py            # a seed group vs. the paper: metric grid, PR curves, by epoch
 │   ├── temporal_report.py        # multi-seed temporal run vs. the paper, as a PDF
+│   ├── frame_ablation.py         # temporal checkpoints scored with and without the earlier frames
+│   ├── paper_figures.py          # figures and statistics for the paper (no GPU)
+│   ├── temporal_paper.py         # the academic paper as a two-column PDF
 │   └── gpu_telemetry.sh          # log GPU power/temp and system health to logs/telemetry/
 ├── pyproject.toml, setup.py, requirements.txt, VERSION.txt
 ├── CLAUDE.md                     # guidance for Claude Code
@@ -265,7 +269,7 @@ deepnado/
 ```bash
 pip install -e .[test]        # pytest, black, flake8, coverage, pre-commit
 pip install -e .[plotting]    # PyQt5 for interactive plots
-pip install -e .[report]      # reportlab, scipy for scripts/baseline_report.py, temporal_report.py
+pip install -e .[report]      # reportlab, scipy for scripts/baseline_report.py, temporal_report.py, temporal_paper.py
 pre-commit install            # run black + flake8 on every commit
 
 pytest                        # run the tests
