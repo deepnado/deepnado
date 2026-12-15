@@ -49,7 +49,20 @@ build functional code blocks prior to integration with the package command line 
    self-contained: no MLflow links. Needs `pip install -e .[report]`:
    `python scripts/baseline_report.py -c config/baseline/v4_dropout0.1.json --compare
    logs/compare/v4_seeds --group v4 -o docs/baseline/baseline-report.pdf`.
-8. verify_cache.py - Checks a 4-frame sample cache (`deepnado-cache --frames 4`) for correctness and
+8. paper_plots.py - Plots a `compare_tornet.py` seed group against the paper's 5-seed CNN:
+   `<out>_metrics.png` (every measure and view, each seed, mean ± std beside the paper's, Welch
+   p-values), `<out>_pr.png` (each seed's precision-recall curve per view) and, given
+   `epoch_curve.py` JSON, `<out>_epochs.png` (test AUC-PD and AUC by epoch against the paper's
+   band): `python scripts/paper_plots.py logs/compare/<name>_seeds <group> logs/paper_plots/<name>
+   logs/epoch_curve/<name>_seed*.json`.
+9. temporal_report.py - Builds the PDF report for a multi-seed temporal run (e.g.
+   `docs/temporal_model/t7-report.pdf`, gitignored: build it locally): setup, the temporal series so far, each seed's run, the
+   comparison with the paper (Welch's t-test) and the `paper_plots.py` and `seed_curves.py`
+   figures. Self-contained like `baseline_report.py`, whose helpers it reuses. Needs
+   `pip install -e .[report]`: `python scripts/temporal_report.py -c <config> --compare
+   logs/compare/t7_seeds --group t7_seeds --paper-plots logs/paper_plots/t7 --seed-curves
+   logs/seed_curves/t7 -o docs/temporal_model/t7-report.pdf`.
+10. verify_cache.py - Checks a 4-frame sample cache (`deepnado-cache --frames 4`) for correctness and
    integrity, one worker per split/year: completion markers and no leftover `.partial` files, the
    last-frame files not rewritten, row counts, order, shapes and dtypes, per-frame labels and times
    (300 s apart), every row read for unwritten frames or inf values, and a random sample of rows

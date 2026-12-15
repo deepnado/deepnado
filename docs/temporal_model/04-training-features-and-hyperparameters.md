@@ -44,6 +44,7 @@ level: at 1 the model *is* the baseline, and there is nothing temporal to config
 | `temporal.attention_layers` | int | `2` | 2 (1, 4 only if attention wins) | `attention` only: transformer encoder layers. |
 | `temporal.attention_heads` | int | `4` | 4 | `attention` only: attention heads (192 / 4 = 48 numbers per head). |
 | `temporal.attention_dropout` | float | `0.1` | 0.1, 0.2 | `attention` only: dropout inside the transformer; raise it first if the arm overfits. |
+| `temporal.attention_identity_init` | bool | `false` | true | `attention` only: start the transformer as the identity (zeroed output projections, no final LayerNorm). Implemented after t6 found the default start unstable across seeds. |
 | `temporal.difference_channels` | bool | `false` | true | `early` only: add frame-to-frame differences as input channels. |
 | `temporal.frame_dropout` | float | `0.0` | 0.1, 0.2 | Training only: chance per sample of replacing one earlier frame with the next one. |
 | `temporal.aux_loss_weight` | float | `0.0` | 0.3, 0.5 | Weight λ of the auxiliary loss on earlier frames' labels. |

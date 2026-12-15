@@ -145,6 +145,18 @@ weighted mix of every other token, with weights computed from how similar their 
 ("attention"). Here that means a feature in the latest frame can find the same rotation in an
 earlier frame even where the storm has moved. The encoder is pre-norm (LayerNorm before attention
 and the feed-forward part), GELU, feed-forward width 4 × 192, with `attention_dropout` inside.
+
+**Starting point (`attention_identity_init`).** A transformer layer adds its output to the
+tokens it reads (a *residual* connection). With PyTorch's default initialization, and a final
+LayerNorm that rescales every token to the same size, the transformer starts out replacing the
+CNN features rather than adding to them: measured on real data, its updates were 2–5× the size
+of the block-3 features, and block 4's input kept only ~20% of their direction, from the first
+step to the last epoch. t1–t6 were trained that way, and t6's seeds varied four to five times
+as much as the baseline's (slow, seed-dependent starts). With `attention_identity_init: true`
+each layer's last projections (attention output, feed-forward output) start at zero and there is
+no final LayerNorm, so at the start block 4 sees the latest frame's block-3 features (plus a
+small time embedding), exactly as in the baseline, and training learns how much to add from the
+earlier frames. The default stays false so t1–t6 and their checkpoints rebuild unchanged.
 The output map has the baseline's shape, so the head, the max pooling and the metrics are unchanged.
 
 | | Shape |

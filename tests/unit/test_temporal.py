@@ -93,6 +93,59 @@ def test_attention_shares_the_baseline_blocks():
     assert extra and all(k.startswith(("time_embedding", "transformer.")) for k in extra)
 
 
+def test_attention_identity_init_starts_as_the_baseline_on_the_last_frame():
+    """Zeroed output projections and no final norm: block 4 gets the last frame's block-3
+    features plus its time embedding, so with that embedding zeroed the model is the baseline."""
+    model = AttentionFusion(
+        n_frames=4, start_filters=8, drop_rate=0.0, attention_identity_init=True
+    ).eval()
+    assert model.transformer.norm is None
+    base = TornadoLikelihood(start_filters=8, drop_rate=0.0).eval()
+    base.load_state_dict(model.state_dict(), strict=False)  # the shared CNN weights
+    x = _random_batch()
+    last = {v: (x[v][:, -1] if v in FRAME_KEYS else x[v]) for v in x}
+    seen = []
+    model.blk4.register_forward_hook(lambda m, i, o: seen.append(i[0][0]))
+    with torch.no_grad():
+        model(x)
+        features, _ = base.encode(base.stack_inputs(last), x["coordinates"], upto_block=3)
+        expected = features + model.time_embedding[-1][None, :, None, None]
+        torch.testing.assert_close(seen[0], expected)
+        model.time_embedding.zero_()
+        torch.testing.assert_close(model(x), base(last))
+
+
+def test_attention_identity_init_learns_to_read_earlier_frames():
+    """The zeroed projections still get gradients, so one step opens the earlier frames."""
+    model = AttentionFusion(n_frames=4, start_filters=8, attention_identity_init=True)
+    x = _random_batch()
+    x["DBZ"].requires_grad_(True)
+    model(x).sum().backward()
+    proj = model.transformer.layers[0].self_attn.out_proj.weight
+    assert proj.grad.abs().sum() > 0
+    assert x["DBZ"].grad[:, :-1].abs().sum() == 0  # at the start only the last frame counts
+    with torch.no_grad():
+        for p in model.parameters():
+            if p.grad is not None:
+                p -= 1e-2 * p.grad
+    x["DBZ"].grad = None
+    model.zero_grad()
+    model(x).sum().backward()
+    assert (x["DBZ"].grad.abs().sum(dim=(0, 2, 3, 4)) > 0).all()  # every frame, after one step
+
+
+def test_attention_default_keeps_the_original_model():
+    """Without the key, t1-t6 and their checkpoints rebuild unchanged (final LayerNorm kept)."""
+    config = _temporal_config()
+    model = build_model(config)
+    assert isinstance(model.transformer.norm, torch.nn.LayerNorm)
+    assert any(k.startswith("transformer.norm.") for k in model.state_dict())
+    identity = build_model(_temporal_config(attention_identity_init=True))
+    assert identity.transformer.norm is None
+    out_proj = identity.transformer.layers[1].self_attn.out_proj
+    assert out_proj.weight.abs().sum() == 0 and out_proj.bias.abs().sum() == 0
+
+
 @pytest.mark.parametrize("t", [2, 4])
 def test_conv3d_output_matches_baseline_map(t):
     model = Conv3dFusion(n_frames=t, start_filters=8).eval()
@@ -146,6 +199,7 @@ def test_temporal_defaults_are_filled_and_flattened():
         "attention_layers": 2,
         "attention_heads": 4,
         "attention_dropout": 0.1,
+        "attention_identity_init": False,
     }
     flat = flatten_params(config)
     assert "temporal" not in flat
@@ -163,6 +217,10 @@ def test_temporal_defaults_are_filled_and_flattened():
         ({"temporal": {"fusion": "attention", "fusion_blocks": 3}}, "Unknown temporal keys"),
         ({"temporal": {"fusion": "attention", "attention_heads": 5}}, "divide"),
         ({"temporal": {"fusion": "attention", "attention_dropout": 1.0}}, "attention_dropout"),
+        (
+            {"temporal": {"fusion": "attention", "attention_identity_init": 1}},
+            "attention_identity_init",
+        ),
         ({"accumulate_grad_batches": 0}, "accumulate_grad_batches"),
         ({"temporal": {"fusion": "conv3d", "attention_layers": 2}}, "don't apply to fusion"),
     ],

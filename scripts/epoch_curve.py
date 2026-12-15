@@ -183,8 +183,20 @@ def _end_labels(ax, labels, min_gap):
     placed = []
     for x, y, text in labels:
         placed.append(max(y, placed[-1] + min_gap) if placed else y)
+    top = ax.get_ylim()[1] - min_gap / 2
+    if placed and placed[-1] > top:  # keep the stack inside the axes: shift it down
+        placed = [ty - (placed[-1] - top) for ty in placed]
     for (x, y, text), ty in zip(labels, placed):
-        ax.annotate(text, (x, y), xytext=(x + 0.35, ty), va="center", fontsize=9, color=INK)
+        moved = abs(ty - y) > min_gap / 4
+        ax.annotate(
+            text,
+            (x, y),
+            xytext=(x + 0.35, ty),
+            va="center",
+            fontsize=9,
+            color=INK,
+            arrowprops=dict(arrowstyle="-", color=INK2, lw=0.6) if moved else None,
+        )
 
 
 def plot_aucpr(rows, curves, config, title, path, paper=True):

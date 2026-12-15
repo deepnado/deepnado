@@ -196,6 +196,8 @@ architectures are implemented, chosen by `temporal.fusion`:
 - `"attention"` (CNN + transformer): the baseline's blocks 1–3 run on every frame with shared
   weights, a 2-layer transformer attends across all frames and positions of the block-3 feature
   maps, and the latest frame's features go on through block 4 and the head.
+  `attention_identity_init` (default false, as in t1–t6) starts the transformer as the identity,
+  so the model starts as the baseline on the latest frame; use it for new runs.
 - `"conv3d"` ((2+1)D convolution): in blocks 1–2, every 3×3 layer runs on each frame and is followed
   by a convolution across the frames (starting as a pass-through); a 1×1 convolution then merges
   the frames, and blocks 3–4 and the head run as in the baseline. It takes no other keys.
@@ -203,7 +205,7 @@ architectures are implemented, chosen by `temporal.fusion`:
 ```json
 "n_frames": 4,
 "temporal": {"fusion": "attention", "attention_layers": 2, "attention_heads": 4,
-             "attention_dropout": 0.1},
+             "attention_dropout": 0.1, "attention_identity_init": true},
 "batch_size": 16,
 "accumulate_grad_batches": 2
 ```
@@ -250,6 +252,8 @@ deepnado/
 │   ├── epoch_curve.py            # score every epoch of a run on test and validation; plot it
 │   ├── seed_curves.py            # several seeds by epoch: the gap of each, and their AUCPR
 │   ├── baseline_report.py        # multi-seed baseline vs. the paper, as a PDF
+│   ├── paper_plots.py            # a seed group vs. the paper: metric grid, PR curves, by epoch
+│   ├── temporal_report.py        # multi-seed temporal run vs. the paper, as a PDF
 │   └── gpu_telemetry.sh          # log GPU power/temp and system health to logs/telemetry/
 ├── pyproject.toml, setup.py, requirements.txt, VERSION.txt
 ├── CLAUDE.md                     # guidance for Claude Code
@@ -261,7 +265,7 @@ deepnado/
 ```bash
 pip install -e .[test]        # pytest, black, flake8, coverage, pre-commit
 pip install -e .[plotting]    # PyQt5 for interactive plots
-pip install -e .[report]      # reportlab, scipy for scripts/baseline_report.py
+pip install -e .[report]      # reportlab, scipy for scripts/baseline_report.py, temporal_report.py
 pre-commit install            # run black + flake8 on every commit
 
 pytest                        # run the tests

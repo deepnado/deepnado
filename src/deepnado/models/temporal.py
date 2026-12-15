@@ -31,6 +31,11 @@ class AttentionFusion(TornadoLikelihood):
     ending with the latest frame) and coordinates on [batch, coords, az, rng] (one set for all
     frames, since every frame covers the same patch). Output: a [batch, 1, h, w] likelihood map,
     like TornadoLikelihood, so the trainer's max pooling and metrics are unchanged.
+
+    attention_identity_init (temporal.attention_identity_init) zeroes each transformer layer's
+    output projections and drops the final LayerNorm, so the model starts as the baseline CNN on
+    the latest frame and learns how much to add from the others. Off (the default, and t1-t6),
+    the transformer's random updates swamp the CNN features from the first step.
     """
 
     def __init__(
@@ -39,6 +44,7 @@ class AttentionFusion(TornadoLikelihood):
         attention_layers: int = 2,
         attention_heads: int = 4,
         attention_dropout: float = 0.1,
+        attention_identity_init: bool = False,
         **kwargs,
     ):
         super().__init__(**kwargs)
@@ -59,14 +65,29 @@ class AttentionFusion(TornadoLikelihood):
             dropout=attention_dropout,
             activation="gelu",
             batch_first=True,
-            norm_first=True,  # pre-norm: the residual path stays the CNN features
+            norm_first=True,  # pre-norm: each sublayer adds to the residual stream x
         )
+        self.attention_identity_init = attention_identity_init
         self.transformer = nn.TransformerEncoder(
             layer,
             num_layers=attention_layers,
-            norm=nn.LayerNorm(width),
+            # The original model ends with a LayerNorm, so block 4 sees every token rescaled to
+            # the same size. With identity init there is none: block 4 sees the residual stream.
+            norm=None if attention_identity_init else nn.LayerNorm(width),
             enable_nested_tensor=False,  # not supported with norm_first; silences a warning
         )
+        if attention_identity_init:
+            # Zero each layer's last projections (attention out_proj, feed-forward linear2), so
+            # every sublayer adds exactly 0 at the start and the transformer is the identity:
+            # block 4 gets the last frame's block-3 features (plus its small time embedding), as
+            # in the baseline. Without this, default-initialized layers add updates several
+            # times larger than the CNN features they sit on, so block 4 starts from mostly
+            # random input. Gradients still reach the zeroed weights, so the layers learn from
+            # the first step how much to add from the other frames.
+            for enc_layer in self.transformer.layers:
+                for proj in (enc_layer.self_attn.out_proj, enc_layer.linear2):
+                    nn.init.zeros_(proj.weight)
+                    nn.init.zeros_(proj.bias)
 
     def forward(self, data: Dict[str, Any]):
         x = self.stack_inputs(data)  # [batch, time, channels, az, rng]
