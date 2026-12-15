@@ -111,6 +111,7 @@ a fix.
 | Issue | Where | Effect |
 | --- | --- | --- |
 | Attention arm's default start swamps the CNN features | `AttentionFusion` with `attention_identity_init` false (t1–t6): default-initialized transformer layers plus a final LayerNorm | Block 4 starts from mostly random input; slow, seed-dependent starts (t6: ±0.040 over seeds against v4's ±0.008). Fixed for new runs by `attention_identity_init: true` (t7); kept as the default so t1–t6 rebuild |
+| Pinned `torch` has known vulnerabilities | `requirements.txt` pins `torch==2.7.1` because newer builds drop the Pascal (sm_61) GPUs the rig trains on | Five advisories (one high: a crafted checkpoint can corrupt memory through `torch.load(weights_only=True)`; fixed in 2.8–2.13). The affected functions aren't used, and every `torch.load` here (and Lightning's) runs a full unpickle (`weights_only=False`), so only load checkpoints this project made. Dependabot alerts dismissed as tolerable risk on 2026-12-15; revisit if the rig or the pin changes |
 | Weight decay applies to LayerNorm and the time embedding | `configure_optimizers` passes every parameter to AdamW | Usually these are excluded; minor |
 | No gradient clipping | `pl.Trainer` is built without `gradient_clip_val` | Standard for transformers; not yet tested here |
 | `head` is validated but not used | `trainer.py` hard-codes global max pooling | Only `"maxpool"` exists, so harmless for now |
