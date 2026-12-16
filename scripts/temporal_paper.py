@@ -18,6 +18,7 @@ Needs the `report` extra (reportlab, scipy) and the Liberation Serif fonts (Time
 import argparse
 import json
 import os
+import re
 
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER, TA_JUSTIFY, TA_LEFT
@@ -148,8 +149,17 @@ def cite(text):
     return f'<font color="{LINK}">{text}</font>'
 
 
+# A hyphen that starts a number ("-0.005", "[-0.032") is a minus sign in print. One after a letter,
+# digit or period ("seed-1234", DOIs such as 1520-0434) is left alone.
+_MINUS = re.compile(r"(?<![\w.\-])-(?=\.?\d)")
+
+
+def minus(text):
+    return _MINUS.sub("−", text)
+
+
 def P(text, style=BODY):
-    return Paragraph(text, style)
+    return Paragraph(minus(text), style)
 
 
 def pm(m, s, d=3):
@@ -386,7 +396,7 @@ def table(rows, widths, header_rows=1, span_rows=(), bold_cells=(), align_center
         for j, c in enumerate(row):
             st = CELLC if (j >= align_center_from or i in span_rows) else font
             txt = f"<b>{c}</b>" if (i, j) in bold_cells else c
-            cells.append(Paragraph(txt, st) if isinstance(c, str) else c)
+            cells.append(Paragraph(minus(txt), st) if isinstance(c, str) else c)
         data.append(cells)
     t = Table(data, colWidths=widths, repeatRows=header_rows)
     style = [
@@ -456,14 +466,20 @@ def subsub(n, title):
 # config/temporal/README.md (all-nulls test AUC-PD, i.e. the logged test_AUCPR). t1's five seeds
 # (default initialization, early stop on) were purged on 2026-12-06; only these numbers remain.
 T1_SEEDS = {1: 0.559, 2: 0.554, 3: 0.549, 4: 0.545, 5: 0.533}
+# Logged test_AUCPR at training time; for t1, t3 and t4, rescored with compare_tornet.py, they agree
+# to the third decimal (logs/compare/t1.json etc.).
 SINGLE_RUNS = {  # seed 1234
     "t1": 0.555,
-    "t2": 0.520,
     "t3": 0.548,
     "t4": 0.568,
     "t5": 0.582,
 }
 T5_GAP = (0.036, 0.092)  # t5: gap at its chosen epoch 10, and at epoch 15
+# Wall-clock hours per model on the six GPUs (config/baseline/README.md, config/temporal/README.md).
+HOURS = {"v4": 1.4, "t7": 5.3, "t8": 1.5}
+# Samples with two consecutive frames from the same volume scan (identical DBZ and VEL), counted by
+# scripts/verify_cache.py over all 203 133 samples on 2026-12-03 (docs/03-data-pipeline.md).
+REPEATED_SCANS = (1577, 203133)
 # The released TorNet training code (github.com/mit-ll/tornet, scripts/tornado_detection), read
 # 2026-12-15: train_tornado_keras.py's defaults and config/params.json.
 REF_CODE = {
@@ -473,6 +489,21 @@ REF_CODE = {
     "label_smooth_code": 0,
     "dropout": 0.1,
 }
+
+
+def t5_test_range(path="logs/epoch_curve/t5.csv", from_epoch=10):
+    """(min, max) of t5's all-nulls test AUC-PD from its chosen epoch on (scripts/epoch_curve.py)."""
+    import csv
+
+    vals = [
+        float(r["AUC_PD_ap"])
+        for r in csv.DictReader(open(path))
+        if r["set"] == "test"
+        and r["view"] == "NC"
+        and r["year"] == "all"
+        and int(r["epoch"]) >= from_epoch
+    ]
+    return min(vals), max(vals)
 
 
 def _mean_sd(xs):
@@ -498,8 +529,6 @@ def build(args):  # noqa: C901 (one linear story of the whole paper)
     p_tp = {v: T[f"{v}/AUC-PD"]["p_temporal_vs_paper"] for v in ("NC", "RC", "WC")}
     t6 = S["t6_nc_auc_pd"]
     t1 = _mean_sd(T1_SEEDS.values())
-    t6_seeds = [r["NC"]["AUC_PD_ap"] for r in S["per_seed"]["t6"]]
-    default10 = _mean_sd(list(T1_SEEDS.values()) + t6_seeds)
     stall_t6, stall_t7 = S["stalls"]["t6"], S["stalls"]["t7"]
     init = json.load(open(os.path.join(args.figures, "init_scale.json")))
     bd_b, bd_t = S["breakdown"]["baseline"], S["breakdown"]["temporal"]
@@ -517,6 +546,7 @@ def build(args):  # noqa: C901 (one linear story of the whole paper)
     recal = S.get("recalibration")
     cc = S["calibration_causes"]
     bsub = S["bootstrap_subsets"]
+    cnt = S["subset_counts"]
     ctrl = [k for k in ("t8",) if k in T["NC/AUC"]]
     missing = [k for k in ("t8",) if k not in ctrl] + (["recalibration"] if not recal else [])
     if abl is None or not {"static", "reversed", "other", "other_same"} <= set(abl["modes"]):
@@ -599,21 +629,21 @@ def build(args):  # noqa: C901 (one linear story of the whole paper)
         Spacer(1, 9),
     ]
     tost_nc = tost["NC/AUC-PD"]
-    km_max = max(abs(km[k]["d_auc_pd"][0]) + km[k]["d_auc_pd"][1] for k in ("baseline", "temporal"))
+    km_sd = max(km[k]["d_auc_pd"][1] for k in ("baseline", "temporal"))
     n_ref_sig = n_boot_sig("baseline-reference") + n_boot_sig("baseline-reference", higher=False)
     abl_txt = ""
     if abl and {"reversed", "other"} <= set(abl["modes"]):
         abl_txt = (
             "At inference, replacing the earlier volumes with those of a randomly chosen other "
             f"storm lowers all-nulls AUC-PD by {abl_mode('other')[1][0]:.3f}, to below the "
-            "baseline, while reversing their order changes it by "
+            "baseline, while reversing the order of the three earlier volumes changes it by "
             + (
                 "less than 0.001"
                 if abs(abl_mode("reversed")[1][0]) < 0.0005
                 else f"{-abl_mode('reversed')[1][0]:+.3f}"
             )
-            + ": the model reads the content of the earlier "
-            "volumes, not their order. "
+            + ": the model reads what the earlier volumes "
+            "contain and shows no sign of using their order. "
         )
     abstract = (
         f"{sc('ABSTRACT:', 9)} The TorNet benchmark released 203&nbsp;133 full-resolution, "
@@ -640,12 +670,15 @@ def build(args):  # noqa: C901 (one linear story of the whole paper)
             else ""
         )
         + abl_txt
-        + "The gain is concentrated in strong tornadoes (EF2+ probability of detection "
-        f"{bd_b['POD EF2+'][0]:.2f} → {bd_t['POD EF2+'][0]:.2f} at thresholds chosen on "
-        "validation data, where overall detection does not differ) and in the ranking of "
-        "tornadoes on the ground throughout the window; weak tornadoes gain a little in AUC-PD "
-        "but are not detected more often. Starting the transformer as the identity removed the "
-        f"stalled starts that {stall_t6[0]} of {stall_t6[1]} default-initialized runs showed."
+        + "The gain is concentrated in the ranking of strong tornadoes (EF2+ AUC-PD skill "
+        f"{bsub['sub:EF2+/AUC-PD skill']['diff']:+.3f} "
+        f"[{bsub['sub:EF2+/AUC-PD skill']['lo']:+.3f}, {bsub['sub:EF2+/AUC-PD skill']['hi']:+.3f}], "
+        f"from only {cnt['EF2+']['tornadoes']} tornadoes) and of tornadoes on the ground "
+        "throughout the window. At thresholds chosen on validation data the temporal model does "
+        "not detect more tornadoes overall, and weak tornadoes gain a little in AUC-PD but are "
+        "not detected more often. Starting the transformer as the identity removed the stalled "
+        f"starts that {stall_t6[0]} of the {stall_t6[1]} default-initialized runs whose "
+        "training curves we kept showed."
     )
     significance = (
         f"{sc('SIGNIFICANCE STATEMENT:', 9)} Forecasters do not judge a storm from one radar "
@@ -653,9 +686,10 @@ def build(args):  # noqa: C901 (one linear story of the whole paper)
         "trained on the public TorNet dataset have so far looked at one scan only. We show that "
         "a model that sees the last 15 min of radar data, four scans, ranks tornadic storms "
         "more reliably than the same model given one scan, especially strong tornadoes and "
-        "tornadoes already on the ground. It uses what the earlier scans contain, not the order "
-        "they come in, so it does not judge whether a rotation is tightening or weakening, and "
-        "it does not detect newly forming tornadoes more often. Before making these claims we "
+        "tornadoes already on the ground. It uses what the earlier scans contain; reversing their "
+        "order leaves its output unchanged, so we find no evidence that it judges whether a "
+        "rotation is tightening or weakening, and it does not detect newly forming tornadoes "
+        "more often. Before making these claims we "
         "check that our single-scan version matches the published model's headline score, and "
         "that the same model trained on one scan does not improve, so the improvement can be "
         "attributed to the use of the earlier scans rather than to a different network or "
@@ -783,10 +817,12 @@ def build(args):  # noqa: C901 (one linear story of the whole paper)
             "and 0.9°), on the radar's native polar grid of 120 azimuths by 240 range gates, plus a "
             "range-folding mask. Each sample has four frames whose time stamps are 300 s apart, so it "
             "nominally spans 15 min (the stamps are requested times; the volume scans actually used "
-            "can be up to several minutes earlier, and 0.8% of samples repeat a scan), and every "
+            f"can be up to several minutes earlier, and {REPEATED_SCANS[0] / REPEATED_SCANS[1]:.1%} of "
+            "samples repeat a scan), and every "
             "frame carries its own tornado label; the sample's label is that of the last frame. "
             "Samples fall into three categories (Table 1): confirmed tornadoes "
-            "from the NCEI Storm Events Database, tornado warnings that were not confirmed, and "
+            f"from the NCEI Storm Events Database ({cite('NCEI 2024')}), tornado warnings that were "
+            "not confirmed, and "
             "random storm cells. Only confirmed tornadoes are labeled positive. We use the benchmark's "
             "own train and test partitions without change."
         )
@@ -849,7 +885,13 @@ def build(args):  # noqa: C901 (one linear story of the whole paper)
             "because on a polar grid the size of a cell, and the appearance of a feature, depend on "
             "the distance from the radar. A 1 × 1 convolutional head maps the 384 × 8 × 15 output of "
             "block 4 to a single-channel likelihood map, and a global maximum turns the map into one "
-            "tornado probability, so that the model may find a tornado anywhere in the chip.".replace(
+            "tornado probability, so that the model may find a tornado anywhere in the chip. We "
+            "describe the model as it is in the released code and weights. The reference paper's "
+            "text gives 2, 3, 3 and 3 convolutions per block, a head of two 1 × 1 layers with "
+            "linear activation, and inputs scaled to [0, 1]; the released code has 2, 2, 3 and 3 "
+            "convolutions, a head of three 1 × 1 layers (384 → 512 → 256 → 1 channels, with ReLU "
+            "after the first two) and scales each variable to about [−1, 1], and the released "
+            "weights load into that structure layer for layer (section 3d).".replace(
                 "[Fig. 2a]", cite("Fig. 2a")
             )
         )
@@ -904,8 +946,10 @@ def build(args):  # noqa: C901 (one linear story of the whole paper)
             "in the reference, so they are optimistic. We compute AUC-PD as the step-wise sum also "
             "known as average precision. The reference's own scoring code uses Keras's "
             "2000-threshold interpolated estimates instead; on our models' outputs the two differ "
-            f"by at most {km_max * 1e4:.1f} × "
-            "10<super>−4</super> in AUC-PD"
+            f"in AUC-PD by {abs(km['baseline']['d_auc_pd'][0]) * 1e4:.1f} × 10<super>−4</super> "
+            f"(baseline) and {abs(km['temporal']['d_auc_pd'][0]) * 1e4:.1f} × 10<super>−4</super> "
+            f"(temporal model) on average, with seed standard deviations of at most {km_sd * 1e4:.1f}"
+            " × 10<super>−4</super>,"
             + (
                 f" and on the released reference model by {abs(km['reference']['d_auc_pd']) * 1e4:.1f}"
                 " × 10<super>−4</super>"
@@ -935,7 +979,7 @@ def build(args):  # noqa: C901 (one linear story of the whole paper)
             f"one-sided tests ({cite('Schuirmann 1987')}) with a margin of two of the reference's "
             "seed standard deviations. Welch's test over five seeds treats the test set as fixed. "
             "To compare our own models, whose per-sample outputs we have, we therefore use a paired "
-            "bootstrap that resamples the test set's "
+            f"bootstrap ({cite('Efron and Tibshirani 1993')}) that resamples the test set's "
             f"{S['subset_counts']['test']['episodes']} storm episodes (samples from one storm are "
             f"minutes apart and far from independent) and, within each of {nboot} replicates, the "
             "seeds of each model; we report the difference of seed means with its 95% percentile "
@@ -962,14 +1006,15 @@ def build(args):  # noqa: C901 (one linear story of the whole paper)
             "reference layer for layer: the same CoordConv blocks and 1 × 1 head (384 → 512 → 256 → "
             "1 channels) and the same global-maximum output; at 48 filters it has "
             "4&nbsp;665&nbsp;409 trainable parameters. It uses the reference's per-variable range "
-            "constants but maps them to [0, 1] instead of the reference's [−1, 1], so the "
+            "constants but maps them to [0, 1], as the reference paper describes, instead of the "
+            "released code's [−1, 1], so the "
             "background flag of −3 that replaces missing data lies 3 rather than 2 below the valid "
             "range. We read the netCDF files with "
             "the netCDF4 library and, because decompressing them, not the GPUs, limited training "
             "speed, we first convert the benchmark into an uncompressed float16 memory-mapped cache. "
             "Models are trained with distributed data parallelism on one workstation with six NVIDIA "
             "Pascal GPUs (four GTX 1080 and two GTX 1070, 8 GB each); one single-frame model takes "
-            "about 1.4 h. Table 2 lists the remaining differences from the reference."
+            f"about {HOURS['v4']:g} h. Table 2 lists the remaining differences from the reference."
         )
     )
     s.append(
@@ -981,6 +1026,12 @@ def build(args):  # noqa: C901 (one linear story of the whole paper)
             [
                 ["Aspect", "Reference CNN", "This work"],
                 ["Framework", "Keras", "PyTorch Lightning"],
+                [
+                    "Architecture",
+                    "Blocks of 2, 3, 3, 3 convolutions, two linear 1 × 1 layers (paper); 2, 2, 3, 3, "
+                    "1 × 1 head 512 → 256 → 1 (code)",
+                    "As the code",
+                ],
                 [
                     "Training data",
                     "All of train (paper); 2013–2020, validation 2021–2022 (code)",
@@ -1005,16 +1056,21 @@ def build(args):  # noqa: C901 (one linear story of the whole paper)
                     "10%",
                 ],
                 ["Sample weights", "EF2+ 2.0, warnings 0.5", "Same"],
-                ["Input scaling", "Range constants to [−1, 1]", "Same constants to [0, 1]"],
+                [
+                    "Input scaling",
+                    "Range constants to [0, 1] (paper); to about [−1, 1] (code)",
+                    "Same constants to [0, 1]",
+                ],
                 ["Output", "One logit, sigmoid", "Logits [−z, z], softmax (= sigmoid of 2z)"],
                 ["Augmentation", "None described", "Random rotation about the radar, ±12°"],
-                ["Hardware", "2 × V100, ≈2 h", "6 × Pascal, ≈1.4 h"],
+                ["Hardware", "2 × V100, ≈2 h", f"6 × Pascal, ≈{HOURS['v4']:g} h"],
             ],
             [52, 95, 96],
             align_center_from=9,
         )
     )
     s += sub("b", "Training protocol and overfitting control")
+    t5_lo, t5_hi = t5_test_range()
     s.append(
         P(
             f"We train on the training partition of all ten years with {v4['val_fraction']:.0%} of "
@@ -1050,7 +1106,8 @@ def build(args):  # noqa: C901 (one linear story of the whole paper)
             "not a measured generalization error, and a different limit could choose different "
             "epochs. A 15-epoch temporal run without the early stop (t5, "
             f"Table 4) shows what it trades: from epoch 10 its gap rose from {T5_GAP[0]:.3f} to "
-            f"{T5_GAP[1]:.3f} while its test AUC-PD stayed between 0.570 and 0.581, and the "
+            f"{T5_GAP[1]:.3f} while its test AUC-PD stayed between {t5_lo:.3f} and {t5_hi:.3f}, "
+            "and the "
             "epoch the rule chose was also its best test epoch, so in that run overfitting by this "
             "measure did not lower test skill."
         )
@@ -1131,7 +1188,12 @@ def build(args):  # noqa: C901 (one linear story of the whole paper)
                 + " as well, not for the rest"
             )
             + ": with five seeds per side, the published summaries cannot pin the other "
-            "differences down. The reimplementation separates random cells from tornadoes "
+            "differences down. The margin is wide: it would also admit a baseline "
+            f"{tost['NC/AUC-PD']['margin']:.3f} below the published mean, close to the temporal "
+            f"model's whole advantage over that mean "
+            f"({nc_pd['temporal'][0] - nc_pd['paper'][0]:+.3f}, section 5b), which is why we "
+            "measure the temporal model against our own baseline."
+            " The reimplementation separates random cells from tornadoes "
             f"better (RC AUC-PD {rc_pd['baseline'][0]:.3f} vs {rc_pd['paper'][0]:.3f}) and "
             f"warnings slightly worse (WC AUC-PD {wc_pd['baseline'][0]:.3f} vs "
             f"{wc_pd['paper'][0]:.3f}). Its chosen checkpoints all met the gap rule (gap "
@@ -1174,30 +1236,25 @@ def build(args):  # noqa: C901 (one linear story of the whole paper)
     s += sub("a", "Where to combine the frames")
     s.append(
         P(
-            "Storms move, typically at 10–15 m s<super>−1</super>, or 9–14 km in the 15 min a sample "
-            "spans. Along the beam, with 250-m range gates, that is 36–56 grid cells between frames "
-            "1 and 4; across the beam, with 0.5° azimuths, it is about 10–32 cells at 50–100 km "
-            "from the radar. The same pixel in two frames is therefore usually a different part of "
-            "the storm. Stacking the frames as input channels (early fusion) hands the first 3 × 3 "
-            "filters four misaligned images, and only deeper layers, whose receptive fields span "
-            "about 16 input cells after block 2, 44 after block 3 and 100 after block 4, could "
-            "relate them. We expect this to favor combining the frames late, but we did not test "
-            "early fusion under the protocol of this paper."
+            "Storms move: one moving at 10–15 m s<super>−1</super> covers 9–14 km in the 15 min a "
+            "sample spans. Along the beam, with 250-m range gates, that is 36–56 grid cells between "
+            "frames 1 and 4; across the beam, with 0.5° azimuths, it is about 10–32 cells at "
+            "50–100 km from the radar. The same pixel in two frames is therefore usually a "
+            "different part of the storm, and a model that combines the frames has to relate "
+            "features at different positions. Attention does this by matching content rather than "
+            "position: a feature in the latest frame can find the same rotation in an earlier "
+            "frame wherever the storm has moved."
         )
     )
     s.append(
         P(
-            "We considered five ways to combine the frames: early fusion; late fusion after block "
-            f"3; a (2+1)D convolution in blocks 1–2 ({cite('Tran et al. 2018')}); a convolutional LSTM "
-            f"({cite('Shi et al. 2015')}); and attention. Attention matches content rather than "
-            "position: a feature in the latest frame can find the same rotation in an earlier frame "
-            "wherever the storm has moved. We apply it after block 3, whose cells lie 8 input cells "
-            "apart and see about 44 × 44 cells each; the 15 × 30 grid gives 450 tokens per frame, "
-            "few enough for full attention across all four frames on 8-GB GPUs. We implemented "
-            "attention and the (2+1)D convolution. The (2+1)D convolution was run once (t2, Table "
-            "4) and scored below the attention model's single run; one seed each cannot separate "
-            "the two, and we did not pursue it. This paper therefore shows that attention over the "
-            "four frames helps, not that it is the best way to combine them."
+            "We apply it after block 3. The receptive field of the CNN grows to about 16 input "
+            "cells after block 2, 44 after block 3 and 100 after block 4; after block 3 the cells "
+            "lie 8 input cells apart and see about 44 × 44 cells each,"
+            " and the 15 × 30 grid gives 450 tokens per frame, "
+            "few enough for full attention across all four frames on 8-GB GPUs. We did not compare "
+            "other ways of combining the frames, so this paper shows that attention over the four "
+            "frames helps, not that it is the best way to combine them."
         )
     )
     s += sub("b", "Architecture")
@@ -1207,7 +1264,8 @@ def build(args):  # noqa: C901 (one linear story of the whole paper)
             f"({cite('Fig. 2b')}). Blocks 1–3 of the CNN, with one set of weights shared across "
             "frames, map each frame to a feature map <i>F<sub>t</sub></i> with 192 channels on the "
             "15 × 30 grid. Each of its 450 cells becomes a token, to which a learned time "
-            f"embedding <i>τ<sub>t</sub></i> is added ({cite('Dosovitskiy et al. 2021')}), giving "
+            "embedding <i>τ<sub>t</sub></i> is added, as in video transformers "
+            f"({cite('Bertasius et al. 2021')}; {cite('Arnab et al. 2021')}), giving "
             "1800 tokens of width 192. A transformer encoder "
             f"({cite('Vaswani et al. 2017')}) of {t7['temporal']['attention_layers']} layers with "
             f"{t7['temporal']['attention_heads']} heads, a 768-wide GELU feed-forward network "
@@ -1229,12 +1287,18 @@ def build(args):  # noqa: C901 (one linear story of the whole paper)
     s.append(
         P(
             "Our first temporal runs used PyTorch's default initialization and a final layer "
-            "normalization after the encoder, as is standard. Five seeds with the early stop on "
-            f"(t1) reached an all-nulls test AUC-PD of {pm(*t1)}; five more with the early stop off "
-            f"and every epoch kept (t6) reached {pm(*t6)}, and {stall_t6[0]} of these {stall_t6[1]} "
-            "stalled near the base rate for several epochs before learning (test AUC-PD below 0.3 "
-            "after epoch 3; Fig. 3, blue). Over all ten default-initialized seeds the score was "
-            f"{pm(*default10)}."
+            "normalization after the encoder, as is standard. Seeds 1–5 with the early stop on (t1) "
+            f"reached an all-nulls test AUC-PD of {pm(*t1)}. We later ran the same seeds 1–5 again "
+            "with the early stop off and every epoch kept (t6). The two series share their "
+            "configuration until the early stop applies, but training on GPUs is not "
+            "deterministic, so the reruns took different paths: they reached "
+            f"{pm(*t6)}, and {stall_t6[0]} of these {stall_t6[1]} stalled near the base rate for "
+            "several epochs before learning (test AUC-PD below 0.3 after epoch 3; Fig. 3, blue). "
+            "t1's checkpoints and training curves no longer exist, so we cannot tell whether any "
+            f"of its runs stalled; its scores ({min(T1_SEEDS.values()):.3f}–"
+            f"{max(T1_SEEDS.values()):.3f}) are the test AUC-PD logged during training, which for "
+            "the single runs we could score both ways agrees with our scoring script to the third "
+            "decimal."
         )
     )
     s.append(
@@ -1301,22 +1365,24 @@ def build(args):  # noqa: C901 (one linear story of the whole paper)
             "over two steps, keeping 192 samples per update. We train for "
             f"{t7['epochs']} epochs instead of 12. The early stop is disabled and every epoch's "
             "checkpoint is kept, but the chosen checkpoint is still the best within the gap rule. "
-            "All frames of a sample receive the same random rotation. One model takes about 5 h on "
-            "the six GPUs, 3.5 times the baseline. The final configuration was trained with seeds "
+            "All frames of a sample receive the same random rotation. One model takes about "
+            f"{HOURS['t7']:g} h on the six GPUs, {HOURS['t7'] / HOURS['v4']:.1f} times the baseline. "
+            "The final configuration was trained with seeds "
             f"6–10; every chosen checkpoint met the gap rule (gap {mean(gaps_t):.3f} on average, "
             f"at most {max(gaps_t):.3f}). The control of section 5c, t8, uses t7's recipe exactly, "
             "with the same seeds 6–10, so each of its seeds is paired with a t7 seed: it is the "
             "attention model given only the latest frame (the transformer attends over that "
-            "frame's 450 tokens; about 1.5 h per model)."
+            f"frame's 450 tokens; about {HOURS['t8']:g} h per model)."
         )
     )
     s += sub("e", "Development history")
     s.append(
         P(
-            "Table 4 lists every full temporal run in the order it was made. The learning rate did "
-            "not fix the default model's late overfitting: lowering it worsened the overfitting, "
-            "because AdamW's effective weight decay scales with the learning rate, and raising it "
-            "gave the best single run but left the late gap unchanged. Single runs were compared on "
+            "Table 4 lists every full run of the attention model in the order it was made. The "
+            "learning rate did not fix the default model's late overfitting: lowering it worsened "
+            "the overfitting, because AdamW's effective weight decay scales with the learning "
+            "rate, and raising it gave the best 10-epoch single run but left the late gap "
+            "unchanged. Single runs were compared on "
             "their test scores, as for the baseline; the five-seed groups are the results we report."
         )
     )
@@ -1328,9 +1394,10 @@ def build(args):  # noqa: C901 (one linear story of the whole paper)
     s.append(
         col_table(
             4,
-            "Full runs of the temporal model (all-nulls test AUC-PD). Single runs used seed 1234; "
+            "Full runs of the attention model (all-nulls test AUC-PD). Single runs used seed 1234; "
             "the others are five-seed groups. t5 trained for 15 epochs without the early stop, to "
-            "study overfitting; its score is that of the epoch the gap rule chose.",
+            "study overfitting; its score is that of the epoch the gap rule chose. Run names are those "
+            "of the configuration files in the code release.",
             [
                 ["Run", "Change", "AUC-PD"],
                 [
@@ -1338,7 +1405,6 @@ def build(args):  # noqa: C901 (one linear story of the whole paper)
                     "Attention, 4 frames, LR 3 × 10<super>−4</super>, 10 epochs",
                     f"{SINGLE_RUNS['t1']:.3f}",
                 ],
-                ["t2", "t1 with the (2+1)D convolution", f"{SINGLE_RUNS['t2']:.3f}"],
                 ["t3", "t1 with LR 2 × 10<super>−4</super>", f"{SINGLE_RUNS['t3']:.3f}"],
                 ["t4", "t1 with LR 4 × 10<super>−4</super>", f"{SINGLE_RUNS['t4']:.3f}"],
                 ["t1", "Seeds 1–5", pm(*t1)],
@@ -1528,15 +1594,19 @@ def build(args):  # noqa: C901 (one linear story of the whole paper)
     )
     s.append(
         P(
-            "How much of the advantage over the reference comes from time, and how much from our "
-            "reimplementation? On all-nulls AUC-PD the temporal model is "
-            f"{gain_nc:+.3f} above the published mean; the baseline is {impl_nc:+.3f}, so the "
-            f"advantage is the effect of time ({nc_pd['temporal'][0] - nc_pd['baseline'][0]:+.3f}), "
-            f"not of the reimplementation. On random cells the temporal model is {gain_rc:+.3f} "
-            f"above, but the baseline is already {impl_rc:+.3f} above, and the released reference "
-            "scored with our pipeline is above the published mean there too (section 3d); only "
-            f"{rc_pd['temporal'][0] - rc_pd['baseline'][0]:+.3f} of the random-cell advantage is "
-            "the effect of time. The comparison with our baseline (section 5a) is the cleaner "
+            "How much of the advantage over the reference comes from the earlier frames, and how "
+            "much from our reimplementation and recipe? On all-nulls AUC-PD the temporal model is "
+            f"{gain_nc:+.3f} above the published mean and the baseline {impl_nc:+.3f}, so the "
+            "advantage does not come from the reimplementation. The part due to the earlier "
+            "frames is measured by the control of section 5c, as the difference between the "
+            "temporal model and t8, the same transformer and recipe on the latest frame alone: "
+            f"{boot['temporal-t8']['NC/AUC-PD']['diff']:+.3f} on all nulls. On random cells the "
+            f"temporal model is {gain_rc:+.3f} above the published mean, but the baseline is "
+            f"already {impl_rc:+.3f} above, and the released reference scored with our pipeline "
+            "is above the published mean there too (section 3d); the part due to the earlier "
+            f"frames is {boot['temporal-t8']['RC/AUC-PD']['diff']:+.3f}, with t8 itself "
+            f"{T['RC/AUC-PD']['t8'][0] - rc_pd['baseline'][0]:+.3f} against the baseline. The "
+            "comparison with our baseline (section 5a) is the cleaner "
             "estimate; the comparison with the published means is the one a reader can repeat "
             "without our models."
         )
@@ -1579,14 +1649,20 @@ def build(args):  # noqa: C901 (one linear story of the whole paper)
                 "history of the storm in front of it, and a wrong history misleads it more than "
                 "no history would. With copies of the latest frame (a storm that neither moves "
                 "nor changes, an input never seen in training) it falls by "
-                f"{pm(*abl_mode('static')[1])}. With the real frames in reverse order it changes "
+                f"{pm(*abl_mode('static')[1])}. With the three earlier frames in reverse order "
+                "(frames 3, 2, 1, then the latest, so only the oldest and the third frame trade "
+                "places) it changes "
                 + (
                     "by less than 0.001"
                     if abs(abl_mode("reversed")[1][0]) < 0.0005
                     else f"by {-abl_mode('reversed')[1][0]:+.3f}"
                 )
-                + f" (seed spread ±{abl_mode('reversed')[1][1]:.3f}): the order of the earlier "
-                "frames does not matter to the model. The full-input scores reproduce those of "
+                + f" (seed spread ±{abl_mode('reversed')[1][1]:.3f}): swapping the earlier "
+                "frames in time does not matter to the model. This is a weak test of order: the "
+                "second frame and the latest stay in place, and the learned time embedding that "
+                "marks each frame starts near zero (section 4c), so the model may never have "
+                "learned to tell the frames apart by time. Whether it can use the direction in "
+                "which a storm evolves remains open. The full-input scores reproduce those of "
                 "section 5a to within "
                 f"{sci(abl['max_abs_diff_vs_compare'])} in every sample's probability."
             )
@@ -1621,7 +1697,7 @@ def build(args):  # noqa: C901 (one linear story of the whole paper)
     if abl:
         for mode, lab in (
             ("static", "t7: latest frame repeated"),
-            ("reversed", "t7: frames reversed"),
+            ("reversed", "t7: earlier frames reversed"),
             ("other", "t7: a random other storm's frames"),
             ("other_same", "t7: same-category storm's frames*"),
         ):
@@ -1659,29 +1735,42 @@ def build(args):  # noqa: C901 (one linear story of the whole paper)
             "thresholds the temporal model reaches a test CSI of "
             f"{pm(*S['csi_at_val_threshold']['temporal'][:2])} against "
             f"{pm(*S['csi_at_val_threshold']['baseline'][:2])} "
-            f"({peq(S['csi_at_val_threshold']['p'])}), while the share of tornadoes detected does "
-            f"not differ ({bd_b['POD all tornadoes'][0]:.3f} and "
-            f"{bd_t['POD all tornadoes'][0]:.3f}, {peq(bd_p['POD all tornadoes'])}; "
-            f"{cite('Fig. 5')}). The temporal model detects more strong "
-            f"tornadoes: POD for EF2+ rises from {pm(*bd_b['POD EF2+'][:2], 2)} to "
-            f"{pm(*bd_t['POD EF2+'][:2], 2)} ({peq(bd_p['POD EF2+'])} over seeds), and every "
-            f"seed detects all {bd_b['POD EF4'][2]} EF4 samples (baseline {bd_b['POD EF4'][0]:.2f}). "
+            f"for the baseline ({peq(S['csi_at_val_threshold']['p'])}), while the share of "
+            "tornadoes detected does not differ significantly: "
+            f"{bd_t['POD all tornadoes'][0]:.3f} for the temporal model against "
+            f"{bd_b['POD all tornadoes'][0]:.3f} for the baseline "
+            f"({peq(bd_p['POD all tornadoes'])}; {cite('Fig. 5')}). The higher CSI comes from "
+            "fewer false alarms, not from more detections. The temporal model detects more strong "
+            f"tornadoes: POD for EF2+ is {pm(*bd_t['POD EF2+'][:2], 2)} against the baseline's "
+            f"{pm(*bd_b['POD EF2+'][:2], 2)} ({peq(bd_p['POD EF2+'])} over seeds), and every "
+            f"temporal seed detects all {bd_b['POD EF4'][2]} EF4 samples (baseline "
+            f"{bd_b['POD EF4'][0]:.2f}). "
             f"These subsets are smaller than they look: the {cnt['EF4']['samples']} EF4 samples "
             f"come from {cnt['EF4']['tornadoes']} tornadoes in {cnt['EF4']['episodes']} storm "
             f"episodes, and the {cnt['EF2+']['samples']} EF2+ samples from "
             f"{cnt['EF2+']['tornadoes']} tornadoes in {cnt['EF2+']['episodes']} episodes, so p "
             "values over seeds, which treat the samples as fixed, overstate how general the result "
-            "is. The temporal model detects weak tornadoes no more often (EF0–EF1 POD "
-            f"{bd_b['POD EF0-1'][0]:.2f} and {bd_t['POD EF0-1'][0]:.2f}, p = "
-            f"{pval(bd_p['POD EF0-1'])}), nor tornadoes that begin inside the window "
-            f"({bd_b['POD onset in window'][0]:.3f} and {bd_t['POD onset in window'][0]:.3f}, p = "
-            f"{pval(bd_p['POD onset in window'])}) or those on the ground in all four frames "
-            f"({bd_b['POD ongoing (1111)'][0]:.3f} and {bd_t['POD ongoing (1111)'][0]:.3f}, p = "
-            f"{pval(bd_p['POD ongoing (1111)'])}), although it ranks the latter much better "
-            "(Table 8). It flags {bd_t['FAR warnings'][0]:.3f} of "
-            f"warning nulls against the baseline's {bd_b['FAR warnings'][0]:.3f}, but this "
-            f"difference is within the seed spread ({peq(bd_p['FAR warnings'])}), as is the "
-            f"one for random cells ({peq(bd_p['FAR random'])})."
+            "is. For weak tornadoes, tornadoes that begin inside the window and those on the "
+            "ground in all four frames, the differences are within the seed spread (temporal "
+            f"against baseline: EF0–EF1 POD {bd_t['POD EF0-1'][0]:.3f} against "
+            f"{bd_b['POD EF0-1'][0]:.3f}, p = {pval(bd_p['POD EF0-1'])}; onset in the window "
+            f"{bd_t['POD onset in window'][0]:.3f} against {bd_b['POD onset in window'][0]:.3f}, "
+            f"p = {pval(bd_p['POD onset in window'])}; on the ground "
+            f"{bd_t['POD ongoing (1111)'][0]:.3f} against {bd_b['POD ongoing (1111)'][0]:.3f}, "
+            f"p = {pval(bd_p['POD ongoing (1111)'])})"
+            + (
+                ", and for weak tornadoes and onsets the temporal model's detection rate is the "
+                "lower of the two"
+                if bd_t["POD EF0-1"][0] < bd_b["POD EF0-1"][0]
+                and bd_t["POD onset in window"][0] < bd_b["POD onset in window"][0]
+                else ""
+            )
+            + "; it ranks the tornadoes on the ground much better, though (Table 8). It flags "
+            f"{bd_t['FAR warnings'][0]:.3f} of warning nulls against the baseline's "
+            f"{bd_b['FAR warnings'][0]:.3f}, but this difference is within the seed spread "
+            f"({peq(bd_p['FAR warnings'])}), as is the one for random cells "
+            f"({bd_t['FAR random'][0]:.4f} against {bd_b['FAR random'][0]:.4f}, "
+            f"{peq(bd_p['FAR random'])})."
         )
     )
     s.append(
@@ -1787,7 +1876,8 @@ def build(args):  # noqa: C901 (one linear story of the whole paper)
         P(
             f"Attribute diagrams ({cite('Hsu and Murphy 1986')}; {cite('Fig. 6')}) show that "
             "both of our models are overconfident: from likelihoods of about 0.3 to 0.9, fewer "
-            "tornadoes occur than predicted. Their Brier skill scores, against the training "
+            f"tornadoes occur than predicted. Their Brier skill scores ({cite('Brier 1950')}), "
+            "against the training "
             f"partition's tornado rate as in the reference, are {pm(*bss_b)} for the baseline and "
             f"{pm(*bss_t)} for the temporal model"
             + (
@@ -1869,11 +1959,13 @@ def build(args):  # noqa: C901 (one linear story of the whole paper)
         P(
             "The breakdown in section 5d points to strong tornadoes and tornadoes already on the "
             "ground throughout the window. Both are cases in which the earlier frames contain the "
-            "circulation, and strong tornadoes tend to be long-lived and broad. Forecasters read "
-            "persistence of a circulation across scans as evidence, and the ablations are "
-            "consistent with the model doing something similar: it reads what the earlier frames "
-            "contain, treats tornadic earlier frames as strong evidence, and ignores their order, "
-            "so it does not use the direction in which the storm evolves. Which features it reads "
+            "circulation, and stronger tornadoes tend to leave longer and wider damage paths "
+            f"({cite('Brooks 2004')}). Forecasters read persistence of a circulation across scans "
+            "as evidence, and the ablations are consistent with the model doing something "
+            "similar: it reads what the earlier frames contain and treats tornadic earlier frames "
+            "as strong evidence. Swapping its earlier frames in time does not change its output, "
+            "so we find no evidence that it uses the direction in which the storm evolves, though "
+            "that test is weak (section 5c). Which features it reads "
             "remains open; attribution methods applied to the attention would be the next step. "
             "We had expected fewer false alarms on warned storms "
             "that never produce a tornado; the temporal model's false-alarm rate on them is lower, "
@@ -1885,8 +1977,9 @@ def build(args):  # noqa: C901 (one linear story of the whole paper)
             "Weak tornadoes, EF0–EF1, make up 81% of the tornadic test samples, and they are not "
             "detected more often, although their ranking may improve slightly. As the TorNet "
             "authors note, many tornadoes are very short-lived: 44% of tornadic samples come from "
-            "tornadoes lasting 5 min or less, which a radar scanning every 4–10 min may barely "
-            "resolve. When the signature is present in one scan at most, the earlier frames have "
+            "tornadoes lasting 5 min or less, which the radar's scan rate may not capture "
+            f"({cite('Veillette et al. 2025')})."
+            " When the signature is present in one scan at most, the earlier frames have "
             "little to add. Detecting these tornadoes better probably needs other inputs, for "
             "instance higher tilts or finer time resolution, rather than more history."
         )
@@ -1903,10 +1996,9 @@ def build(args):  # noqa: C901 (one linear story of the whole paper)
             "released set of weights. With five seeds, equivalence with the published means is "
             "shown only for the headline AUC-PD, and the bootstrap against the released model "
             "ignores the reference's own seed-to-seed variation.",
-            "3) We compared no other multi-frame architecture under this protocol. The (2+1)D "
-            "convolution was run once, and simpler ways to add the frames, such as stacking them "
-            "as input channels, were not evaluated. Our results show that the attention model "
-            "uses the history, not that it uses it better than a cheaper design would.",
+            "3) We compared no other way of combining the frames under this protocol. Our results "
+            "show that the attention model uses the history, not that it uses it better than "
+            "another design would.",
             "4) The subset results rest on few storms: the EF2+ results on "
             f"{cnt['EF2+']['tornadoes']} tornadoes in {cnt['EF2+']['episodes']} episodes and the "
             f"EF4 result on {cnt['EF4']['tornadoes']} tornadoes. The maximum CSI and accuracy of "
@@ -1917,10 +2009,12 @@ def build(args):  # noqa: C901 (one linear story of the whole paper)
             "it has to be fitted anew for every trained model before its likelihoods are read as "
             "probabilities; training without the weights and smoothing would avoid it, at a cost "
             "to ranking we have not measured.",
-            "6) The temporal model costs about 3.5 times the baseline to train. At inference, "
-            "blocks 1–3 run once per frame, but in real-time use their output for each scan can "
-            "be kept and reused for the next three samples, so the added cost per new scan is "
-            "close to one baseline pass plus the transformer.",
+            f"6) The temporal model costs about {HOURS['t7'] / HOURS['v4']:.1f} times the baseline "
+            "to train. At inference, blocks 1–3 run once per frame. If successive samples were "
+            "cut at the same place, their output for each scan could be kept and reused for the "
+            "next three samples, making the added cost per new scan close to one baseline pass "
+            "plus the transformer; a real-time system that re-centers its chips on a moving storm "
+            "would have to recompute them for every sample.",
             "7) The model depends on its earlier frames being those of the same storm: with "
             "another storm's history it scores far below the single-frame baseline (section 5c). "
             "In real-time use, a missing, delayed or misaligned earlier scan would need a "
@@ -1933,9 +2027,9 @@ def build(args):  # noqa: C901 (one linear story of the whole paper)
     s += sub("c", "Future work")
     s.append(
         P(
-            "The most direct next steps are five-seed comparisons with early fusion and the (2+1)D "
-            "convolution, "
-            "a series over the number of frames, and attribution of what the attention reads in "
+            "The most direct next steps are a series over the number of frames, a stronger test of "
+            "whether the model uses the order of the frames (shuffling all of them, or removing the "
+            "time embedding), and attribution of what the attention reads in "
             "the earlier frames. Beyond them, our subject-matter expert has suggested starting "
             "from a vision encoder pretrained on large image collections rather than from random "
             "weights; whether such pretraining transfers to polar radar fields is an open question "
@@ -1950,7 +2044,9 @@ def build(args):  # noqa: C901 (one linear story of the whole paper)
     s.append(
         P(
             "We reimplemented the TorNet CNN and showed that it matches the published model's "
-            "headline score and scores close to the authors' released weights under our own "
+            f"headline score, within an equivalence margin of ±{tost_nc['margin']:.3f} (two of the "
+            "reference's seed standard deviations),"
+            " and scores close to the authors' released weights under our own "
             "pipeline. We then gave it the other three radar volumes that every TorNet sample "
             "contains, through a space–time transformer inserted after its third block, with its "
             "residual branches initialized to zero so that training does not start from features "
@@ -2010,7 +2106,7 @@ def build(args):  # noqa: C901 (one linear story of the whole paper)
     hrows = [
         ["Setting", "Baseline (v4)", "Temporal (t7)", "Control (t8)"],
         ["Frames", "1 (latest)", "4", "1 (latest)"],
-        ["Fusion", "–", "Attention after block 3", "Attention, one frame"],
+        ["Frame combination", "–", "Attention after block 3", "Attention, one frame"],
         [
             "Parameters",
             "4&nbsp;665&nbsp;409",
@@ -2106,13 +2202,21 @@ REFERENCES = [
     "Artificial Intelligence</i>, PMLR, 161, 1352–1361.",
     "Bertasius, G., H. Wang, and L. Torresani, 2021: Is space-time attention all you need for "
     "video understanding? <i>Proc. 38th Int. Conf. on Machine Learning</i>, PMLR, 139, 813–824.",
-    "Cintineo, J. L., and Coauthors, 2020: NOAA ProbSevere v2.0—ProbHail, ProbWind, and "
-    "ProbTor. <i>Wea. Forecasting</i>, <b>35</b>, 1523–1543.",
-    "Dosovitskiy, A., and Coauthors, 2021: An image is worth 16x16 words: Transformers for image "
-    "recognition at scale. <i>Int. Conf. on Learning Representations</i>.",
+    "Brier, G. W., 1950: Verification of forecasts expressed in terms of probability. <i>Mon. "
+    "Wea. Rev.</i>, <b>78</b>, 1–3, "
+    "https://doi.org/10.1175/1520-0493(1950)078&lt;0001:VOFEIT&gt;2.0.CO;2.",
+    "Brooks, H. E., 2004: On the relationship of tornado path length and width to intensity. "
+    "<i>Wea. Forecasting</i>, <b>19</b>, 310–319, "
+    "https://doi.org/10.1175/1520-0434(2004)019&lt;0310:OTROTP&gt;2.0.CO;2.",
+    "Cintineo, J. L., M. J. Pavolonis, J. M. Sieglaff, L. Cronce, and J. Brunner, 2020: NOAA "
+    "ProbSevere v2.0—ProbHail, ProbWind, and ProbTor. <i>Wea. Forecasting</i>, <b>35</b>, "
+    "1523–1543, https://doi.org/10.1175/WAF-D-19-0242.1.",
     "Dueben, P. D., M. G. Schultz, M. Chantry, D. J. Gagne II, D. M. Hall, and A. McGovern, "
     "2022: Challenges and benchmark datasets for machine learning in the atmospheric sciences: "
-    "Definition, status, and outlook. <i>Artif. Intell. Earth Syst.</i>, <b>1</b>, e210002.",
+    "Definition, status, and outlook. <i>Artif. Intell. Earth Syst.</i>, <b>1</b>, e210002, "
+    "https://doi.org/10.1175/AIES-D-21-0002.1.",
+    "Efron, B., and R. J. Tibshirani, 1993: <i>An Introduction to the Bootstrap</i>. Chapman and "
+    "Hall, 436 pp.",
     "Falcon, W., and The PyTorch Lightning team, 2019: PyTorch Lightning. GitHub, "
     "https://github.com/Lightning-AI/pytorch-lightning.",
     "Goyal, P., and Coauthors, 2017: Accurate, large minibatch SGD: Training ImageNet in 1 hour. "
@@ -2123,11 +2227,12 @@ REFERENCES = [
     "Stat.</i>, <b>6</b>, 65–70.",
     "Hsu, W.-R., and A. H. Murphy, 1986: The attributes diagram: A geometrical framework for "
     "assessing the quality of probability forecasts. <i>Int. J. Forecasting</i>, <b>2</b>, "
-    "285–293.",
+    "285–293, https://doi.org/10.1016/0169-2070(86)90048-8.",
     "Lagerquist, R., A. McGovern, C. R. Homeyer, D. J. Gagne II, and T. Smith, 2020: Deep "
     "learning on three-dimensional multiscale data for next-hour tornado prediction. <i>Mon. "
-    "Wea. Rev.</i>, <b>148</b>, 2837–2861.",
-    "Liu, R., J. Lehman, P. Molino, F. P. Such, E. Frank, A. Sergeev, and J. Yosinski, 2018: An "
+    "Wea. Rev.</i>, <b>148</b>, 2837–2861, https://doi.org/10.1175/MWR-D-19-0372.1.",
+    "Liu, R., J. Lehman, P. Molino, F. Petroski Such, E. Frank, A. Sergeev, and J. Yosinski, "
+    "2018: An "
     "intriguing failing of convolutional neural networks and the CoordConv solution. "
     "<i>Advances in Neural Information Processing Systems</i>, <b>31</b>.",
     "Loshchilov, I., and F. Hutter, 2017: SGDR: Stochastic gradient descent with warm restarts. "
@@ -2136,20 +2241,20 @@ REFERENCES = [
     "on Learning Representations</i>.",
     "Mitchell, E. D., S. V. Vasiloff, G. J. Stumpf, A. Witt, M. D. Eilts, J. T. Johnson, and "
     "K. W. Thomas, 1998: The National Severe Storms Laboratory tornado detection algorithm. "
-    "<i>Wea. Forecasting</i>, <b>13</b>, 352–366.",
+    "<i>Wea. Forecasting</i>, <b>13</b>, 352–366, "
+    "https://doi.org/10.1175/1520-0434(1998)013&lt;0352:TNSSLT&gt;2.0.CO;2.",
+    "NCEI, 2024: Storm Events Database. NOAA National Centers for Environmental Information, "
+    "https://www.ncdc.noaa.gov/stormevents/.",
     "Paszke, A., and Coauthors, 2019: PyTorch: An imperative style, high-performance deep "
     "learning library. <i>Advances in Neural Information Processing Systems</i>, <b>32</b>.",
     "Platt, J., 1999: Probabilistic outputs for support vector machines and comparisons to "
     "regularized likelihood methods. <i>Advances in Large Margin Classifiers</i>, MIT Press, "
     "61–74.",
     "Roebber, P. J., 2009: Visualizing multiple measures of forecast quality. <i>Wea. "
-    "Forecasting</i>, <b>24</b>, 601–608.",
+    "Forecasting</i>, <b>24</b>, 601–608, https://doi.org/10.1175/2008WAF2222159.1.",
     "Schuirmann, D. J., 1987: A comparison of the two one-sided tests procedure and the power "
     "approach for assessing the equivalence of average bioavailability. <i>J. Pharmacokinet. "
     "Biopharm.</i>, <b>15</b>, 657–680.",
-    "Shi, X., Z. Chen, H. Wang, D.-Y. Yeung, W.-K. Wong, and W.-C. Woo, 2015: Convolutional LSTM "
-    "network: A machine learning approach for precipitation nowcasting. <i>Advances in Neural "
-    "Information Processing Systems</i>, <b>28</b>.",
     "Simonyan, K., and A. Zisserman, 2014: Very deep convolutional networks for large-scale "
     "image recognition. arXiv, 1409.1556.",
     "Srivastava, N., G. Hinton, A. Krizhevsky, I. Sutskever, and R. Salakhutdinov, 2014: "
@@ -2158,13 +2263,11 @@ REFERENCES = [
     "Szegedy, C., V. Vanhoucke, S. Ioffe, J. Shlens, and Z. Wojna, 2016: Rethinking the "
     "Inception architecture for computer vision. <i>Proc. IEEE Conf. on Computer Vision and "
     "Pattern Recognition</i>, 2818–2826.",
-    "Tran, D., H. Wang, L. Torresani, J. Ray, Y. LeCun, and M. Paluri, 2018: A closer look at "
-    "spatiotemporal convolutions for action recognition. <i>Proc. IEEE Conf. on Computer Vision "
-    "and Pattern Recognition</i>, 6450–6459.",
     "Vaswani, A., N. Shazeer, N. Parmar, J. Uszkoreit, L. Jones, A. N. Gomez, Ł. Kaiser, and "
     "I. Polosukhin, 2017: Attention is all you need. <i>Advances in Neural Information "
     "Processing Systems</i>, <b>30</b>.",
-    "Veillette, M. S., and Coauthors, 2025: A benchmark dataset for tornado detection and "
+    "Veillette, M. S., J. M. Kurdzo, P. M. Stepanian, J. Y. N. Cho, T. Reis, S. Samsi, J. "
+    "McDonald, and N. Chisler, 2025: A benchmark dataset for tornado detection and "
     "prediction using full-resolution polarimetric weather radar data. <i>Artif. Intell. Earth "
     "Syst.</i>, <b>4</b>, e240006, https://doi.org/10.1175/AIES-D-24-0006.1.",
     "Welch, B. L., 1947: The generalization of ‘Student's’ problem when several "

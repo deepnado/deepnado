@@ -6,7 +6,8 @@ two columns, a title block with abstract, significance statement and keywords, n
 numbered figures and tables with captions, an appendix and author-year references. It covers:
 
 1. The MIT Lincoln Laboratory TorNet benchmark and its single-frame CNN (the reference model),
-   with its training settings from both the paper and the released code, which disagree in places.
+   with its architecture and training settings from both the paper and the released code, which
+   disagree in places (the paper follows the code and the released weights).
 2. Our PyTorch reimplementation of that CNN (v4, seeds 1–5) and its comparison with the reference:
    against the published means (Welch's t test with Holm's correction, and an equivalence test on
    the headline AUC-PD) and against the authors' released weights scored with our pipeline
@@ -28,7 +29,8 @@ Subject-matter expert: Akele Knecht Reed (acknowledged in the paper).
 The PDF is built from saved outputs in `logs/` (gitignored), so it can be rebuilt only on the
 machine that holds them: the compare files `logs/compare/{v4_seeds,t6_seeds,t7_seeds,t8_seeds}.*`, the validation scores `logs/compare/{v4_val,t7_val}.*`, the released reference's
 scores `logs/compare/reference.*`, the frame ablation `logs/compare/t7_frame_ablation.*`,
-`logs/seed_curves/{t6,t7}.csv`, and `logs/paper/init_scale.json`.
+`logs/seed_curves/{t6,t7}.csv`, t5's test score by epoch `logs/epoch_curve/t5.csv`
+(`scripts/epoch_curve.py`), and `logs/paper/init_scale.json`.
 
 ```bash
 pip install -e .[report,reference]
@@ -53,4 +55,7 @@ recalibration, the full frame ablation) is missing, so a draft can be built befo
 The text lives in `scripts/temporal_paper.py`; the numbers in it come from `logs/paper/stats.json`,
 the configs and the seed-curve CSVs, except the reference paper's Table 2 (`PAPER_CNN` in
 `scripts/compare_tornet.py`) and the results of purged runs recorded in `config/temporal/README.md`
-(`T1_SEEDS`, `SINGLE_RUNS`, `T5_GAP` in the script).
+(`T1_SEEDS`, `SINGLE_RUNS`, `T5_GAP` in the script), the run times per model (`HOURS`, from the
+`config/` READMEs), and the repeated-scan count from `scripts/verify_cache.py`
+(`REPEATED_SCANS`). The paper covers the attention model only: the (2+1)D convolution (t2) and
+early fusion (t9) are not mentioned, by the user's choice.
