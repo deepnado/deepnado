@@ -85,6 +85,10 @@ def load_group(prefix, group):
     }
 
 
+# The training recipe whose sample weights and label smoothing the calibration analysis uses.
+RECIPE_CONFIG = "config/baseline/v4_dropout0.1.json"
+
+
 def seed_of(path):
     return int(path.split("_seed")[1].split("/")[0])
 
@@ -1163,6 +1167,59 @@ def main():  # noqa: C901 (one linear pass over every statistic the paper cites)
                     [bss_of(vmap[seed_of(pa)], vg["labels"], clim_train) for pa in g["paths"]]
                 ),
             }
+
+    # Why our likelihoods run high: the w* sample weights and label smoothing of the training
+    # recipe (config/baseline/v4), applied to the training split, predict the mean likelihood of
+    # a model calibrated to its weighted, smoothed targets. Undoing both on the saved outputs
+    # (no fitting) shows how much of the Brier skill gap to the reference they explain.
+    rc = json.load(open(os.path.join(os.path.dirname(__file__), "..", RECIPE_CONFIG)))
+    tr = cat[cat.type == "train"]
+    is_tor = (tr.category == "TOR").values
+    w = np.where(
+        tr.category == "NUL",
+        rc["wN"],
+        np.where(
+            tr.category == "WRN",
+            rc["wW"],
+            np.where(tr.ef_number >= 2, rc["w2"], np.where(tr.ef_number == 1, rc["w1"], rc["w0"])),
+        ),
+    )
+    rate_w = float((w * is_tor).sum() / w.sum())
+    ls = rc["label_smooth"]
+    odds_fix = (clim_train / (1 - clim_train)) / (rate_w / (1 - rate_w))
+
+    def undo(p, smooth=True, weights=True):
+        q = (
+            np.clip((p - ls / 2) / (1 - ls), 1e-6, 1 - 1e-6)
+            if smooth
+            else np.clip(p, 1e-6, 1 - 1e-6)
+        )
+        if weights:
+            odds = q / (1 - q) * odds_fix
+            q = odds / (1 + odds)
+        return q
+
+    calib = {
+        "train_rate": clim_train,
+        "weighted_rate": rate_w,
+        "label_smooth": ls,
+        "predicted_mean": ls / 2 + (1 - ls) * rate_w,
+        "test_rate": float(y.mean()),
+    }
+    for key, g in (("baseline", base), ("temporal", temp)):
+        calib[key] = {
+            "mean_prob": ms([float(p.mean()) for p in g["probs"]]),
+            "bss_undo_smoothing": ms(
+                [bss_of(undo(p, True, False), y, clim_train) for p in g["probs"]]
+            ),
+            "bss_undo_weights": ms(
+                [bss_of(undo(p, False, True), y, clim_train) for p in g["probs"]]
+            ),
+            "bss_undo_both": ms([bss_of(undo(p), y, clim_train) for p in g["probs"]]),
+        }
+    if reference is not None:
+        calib["reference_mean_prob"] = float(np.mean(reference["probs"][0]))
+    stats["calibration_causes"] = calib
 
     fig_architecture(o("fig_architecture.png"))
     fig_metric_grid(T, o("fig_metrics.png"))

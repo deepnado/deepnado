@@ -93,7 +93,9 @@ build functional code blocks prior to integration with the package command line 
    on its own validation episodes, applied unchanged to the test set, with the test CSI there), subset scores (AUC, AUC-PD and its
    skill over the base rate) with the number of tornadoes and episodes behind them, the reference
    metric as the TorNet code computes it (Keras, 2000 thresholds), Brier skill and a Platt
-   recalibration fitted on the validation episodes, and the frame ablation. Inputs: the `v4_seeds`,
+   recalibration fitted on the validation episodes, the calibration causes (the mean likelihood
+   that `RECIPE_CONFIG`'s sample weights and label smoothing predict, and the Brier skill with
+   each undone analytically), and the frame ablation. Inputs: the `v4_seeds`,
    `t7_seeds`, `t6_seeds` and `v4_val`/`t7_val` compare files and, when present, `t8_seeds`,
    `reference` (`score_reference.py`), the frame ablation, `seed_curves.py`'s
    `t6.csv`/`t7.csv`, the catalog and the tornadic test files' frame labels. It rebuilds the

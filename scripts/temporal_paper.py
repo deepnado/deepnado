@@ -515,6 +515,7 @@ def build(args):  # noqa: C901 (one linear story of the whole paper)
     ref = S["reference_released"]
     km = S["keras_metric"]
     recal = S.get("recalibration")
+    cc = S["calibration_causes"]
     bsub = S["bootstrap_subsets"]
     ctrl = [k for k in ("t8",) if k in T["NC/AUC"]]
     missing = [k for k in ("t8",) if k not in ctrl] + (["recalibration"] if not recal else [])
@@ -1796,13 +1797,27 @@ def build(args):  # noqa: C901 (one linear story of the whole paper)
             )
             + "the 0.314 the reference paper reports. The temporal model's gains are in ranking, "
             "not calibration. Nothing in our checkpoint selection rewards calibration, since "
-            "AUC-PD depends only on the ranking of the likelihoods. The training loss also departs "
-            "from plain likelihood: warning nulls count half and EF2+ tornadoes double, which "
-            "shifts likelihoods upward for storms that resemble tornadic ones, and label smoothing "
-            "of 0.1 raises the target of every null to 0.05, which pushes the many low "
-            "likelihoods up. The released model shares the sample weights but, according to its "
-            "code, not the label smoothing, which makes label smoothing the likelier cause; we "
-            "have not tested this."
+            "AUC-PD depends only on the ranking of the likelihoods. The likelihoods are too high "
+            "overall, and the training recipe predicts by how much. Warning nulls count half and "
+            "EF2+ tornadoes double in the loss, which raises the tornado rate the model is "
+            f"trained toward from {cc['train_rate']:.3f} to {cc['weighted_rate']:.3f}; label "
+            f"smoothing of {cc['label_smooth']:g} then maps that rate to "
+            f"{cc['label_smooth'] / 2:.2f} + {1 - cc['label_smooth']:.1f} × "
+            f"{cc['weighted_rate']:.3f} = {cc['predicted_mean']:.3f}. Our mean likelihoods on the "
+            f"test set are {pm(*cc['baseline']['mean_prob'])} (baseline) and "
+            f"{pm(*cc['temporal']['mean_prob'])} (temporal). Undoing both effects analytically, "
+            "with nothing fitted to data (inverting the smoothing, then rescaling the odds by "
+            "the ratio of the unweighted to the weighted tornado odds), raises the Brier skill "
+            f"to {pm(*cc['baseline']['bss_undo_both'])} and "
+            f"{pm(*cc['temporal']['bss_undo_both'])}, level with the released model. Most of "
+            "this comes from the weights: undoing them alone gives "
+            f"{pm(*cc['baseline']['bss_undo_weights'])} for the baseline, undoing the smoothing "
+            f"alone {pm(*cc['baseline']['bss_undo_smoothing'])}. One question stays open. The "
+            "reference's code sets the same sample weights (and no label smoothing), yet the "
+            "released model's mean likelihood"
+            + (f", {cc['reference_mean_prob']:.3f}," if "reference_mean_prob" in cc else "")
+            + f" is close to the unweighted training rate of {cc['train_rate']:.3f}, as if it had "
+            "been trained without them; we have not found why."
             + (
                 " A logistic recalibration "
                 f"({cite('Platt 1999')}), fitted for each seed on that seed's own validation "
@@ -1897,9 +1912,11 @@ def build(args):  # noqa: C901 (one linear story of the whole paper)
             f"EF4 result on {cnt['EF4']['tornadoes']} tornadoes. The maximum CSI and accuracy of "
             "Table 5 use the best threshold on the test set, as in the reference, and are "
             "optimistic; the detection breakdowns use thresholds chosen on validation data.",
-            "5) Our raw likelihoods are less well calibrated than the reference's; the "
-            "recalibration of section 5e fixes most of this, but it has to be fitted anew for "
-            "every trained model before its likelihoods are read as probabilities.",
+            "5) Our raw likelihoods run high because of the sample weights and label smoothing "
+            "of the training recipe (section 5e). The recalibration there fixes most of this, but "
+            "it has to be fitted anew for every trained model before its likelihoods are read as "
+            "probabilities; training without the weights and smoothing would avoid it, at a cost "
+            "to ranking we have not measured.",
             "6) The temporal model costs about 3.5 times the baseline to train. At inference, "
             "blocks 1–3 run once per frame, but in real-time use their output for each scan can "
             "be kept and reused for the next three samples, so the added cost per new scan is "

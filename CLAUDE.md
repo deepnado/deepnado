@@ -212,7 +212,9 @@ uploaded to MLflow). `config/` is version controlled; `logs/` is gitignored.
   figures and `stats.json` from saved outputs only (it rebuilds the compare files' sample order with
   `query_catalog(test, 2013–2022, 1234)` to join EF ratings and frame labels, and stops on a
   mismatch; Welch with Holm per family of 12, TOST against the paper, a paired bootstrap over test
-  storm episodes and seeds incl. tornado subsets, the reference's Keras metric, Platt recalibration
+  storm episodes and seeds incl. tornado subsets, the reference's Keras metric, the calibration
+  causes (mean likelihood predicted from the sample weights and label smoothing of
+  `RECIPE_CONFIG`, and both undone analytically), Platt recalibration
   on the validation episodes, and detection thresholds chosen on them (each seed's validation
   max-CSI threshold, applied to the test set); `v4_val`/`t7_val` are required, the t8, reference
   and ablation inputs are optional),
