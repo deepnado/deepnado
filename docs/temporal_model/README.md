@@ -3,7 +3,8 @@
 Design documents for the next model: one that sees all four TorNet radar frames of a sample (15
 minutes of a storm) instead of only the last one. **Status: partly implemented.** The
 multi-frame data path, the CNN + transformer arm (`temporal.fusion: "attention"`) and the (2+1)D
-convolution arm (`"conv3d"`) exist (2026-12-04);
+convolution arm (`"conv3d"`) exist (2026-12-04), and early fusion (`"early"`, without difference
+channels) and the 1-frame attention control (2026-12-15);
 the other arms and the training extras below are still planned. Pieces marked **(done)** in these
 pages are in the code; everything else is planned, not present.
 

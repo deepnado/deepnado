@@ -51,10 +51,11 @@ level: at 1 the model *is* the baseline, and there is nothing temporal to config
 
 ### Validation rules (`validate_log_config`)
 
-- A `temporal` block with `n_frames: 1` is an **error**, not silently ignored: a config that looks
-  temporal but trains the baseline would be a confusing mistake to find later.
-- `n_frames` > 1 needs a `temporal` block naming its `fusion` (implemented: `conv3d`, `attention`); the
-  other keys take the defaults above.
+- A `temporal` block with `n_frames: 1` is an **error** unless its fusion is `attention`: that is
+  the deliberate control with the transformer but no history (t8). Any other fusion on one frame
+  would be a confusing mistake to find later.
+- `n_frames` > 1 needs a `temporal` block naming its `fusion` (implemented: `conv3d`, `attention`,
+  `early`); the other keys take the defaults above.
 - Unknown keys inside `temporal` are an error (catches typos such as `fusion_blocks`).
 - `fusion_block` with a fusion other than `late`, `difference_channels` with one other than
   `early`, or an `attention_*` key with one other than `attention`, is an error.

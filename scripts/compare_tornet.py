@@ -19,6 +19,9 @@ Metrics, per the paper's section 3c:
   sum, as torchmetrics/sklearn average precision, which deepnado logs as AUCPR) and trapezoidal.
 - CSI and ACC: the maximum over all thresholds, with the threshold that gives the max CSI.
 
+--split train --subset holdout --holdout-fraction 0.1 scores a val_fraction run's validation
+episodes instead (used to fit a post-hoc calibration on data the test scores never see).
+
 Views, as in the paper: NC (all nulls vs. confirmed), RC (random nulls only), WC (warnings only).
 Positives are samples whose label is tornadic. The script prints each view's positive rate, which
 must match the paper's NoTornado AUC-PD (0.0633, 0.0959, 0.1568) for the views to be the same.
@@ -271,6 +274,19 @@ def main():
         default=default_devices(),
         help="comma-separated devices to split the test set across (default: every GPU)",
     )
+    ap.add_argument(
+        "--split",
+        default="test",
+        choices=["test", "train"],
+        help="split to score (default test; the validation set is train with --subset holdout)",
+    )
+    ap.add_argument("--subset", default="all", choices=["all", "fit", "holdout"])
+    ap.add_argument(
+        "--holdout-fraction",
+        type=float,
+        default=0.0,
+        help="the runs' val_fraction, to rebuild their held-out validation episodes",
+    )
     ap.add_argument("--out", help="write metrics (JSON) and per-sample probabilities (.npz)")
     ap.add_argument("checkpoints", nargs="+", metavar="NAME=CKPT_OR_GLOB")
     args = ap.parse_args()
@@ -281,10 +297,25 @@ def main():
         print(f"{name}: {path} (start_filters={width}, n_frames={n_frames})")
     devices = args.devices.split(",")
     opts = {
-        k: getattr(args, k) for k in ("data_root", "years", "batch_size", "workers", "cache_dir")
+        k: getattr(args, k)
+        for k in (
+            "data_root",
+            "years",
+            "batch_size",
+            "workers",
+            "cache_dir",
+            "split",
+            "subset",
+            "holdout_fraction",
+        )
     }
+    if (args.subset == "all") != (args.holdout_fraction == 0):
+        ap.error("--subset fit/holdout needs --holdout-fraction, and the reverse")
     jobs = [(i, len(devices), dev, members, opts) for i, dev in enumerate(devices)]
-    print(f"Scoring on {len(devices)} device(s): {', '.join(devices)}", flush=True)
+    print(
+        f"Scoring {args.split}/{args.subset} on {len(devices)} device(s): {', '.join(devices)}",
+        flush=True,
+    )
     if len(jobs) == 1:
         shards = [score_shard(*jobs[0])]
     else:

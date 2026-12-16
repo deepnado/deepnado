@@ -27,7 +27,7 @@ from torchmetrics.classification import (
 
 
 from deepnado.models.baseline import TornadoLikelihood
-from deepnado.models.temporal import AttentionFusion, Conv3dFusion
+from deepnado.models.temporal import AttentionFusion, Conv3dFusion, EarlyFusion
 from deepnado.visuals import MlflowVisuals
 
 
@@ -337,8 +337,10 @@ def build_model(config):
         start_filters=config.get("start_filters", 48), drop_rate=config.get("dropout", 0.1)
     )
     n_frames = config.get("n_frames", 1)
-    if n_frames == 1:
+    if n_frames == 1 and "temporal" not in config:
         return TornadoLikelihood(**common)
+    # n_frames 1 with a temporal block is the attention control (validate_log_config allows
+    # only that): the transformer without the history.
     temporal = {**TEMPORAL_DEFAULTS, **config.get("temporal", {})}
     if temporal["fusion"] == "attention":
         return AttentionFusion(
@@ -351,6 +353,8 @@ def build_model(config):
         )
     if temporal["fusion"] == "conv3d":
         return Conv3dFusion(n_frames=n_frames, **common)
+    if temporal["fusion"] == "early":
+        return EarlyFusion(n_frames=n_frames, **common)
     raise ValueError(f"Unknown temporal.fusion {temporal['fusion']!r}")
 
 
@@ -477,12 +481,8 @@ def _validate_temporal(config):
     assert (
         isinstance(n_frames, int) and not isinstance(n_frames, bool) and 1 <= n_frames <= 4
     ), "n_frames must be an integer from 1 to 4 (1 is the single-frame baseline)."
-    if n_frames == 1:
-        assert "temporal" not in config, (
-            "A temporal block needs n_frames > 1; with n_frames 1 the model is the baseline and "
-            "the block would be ignored."
-        )
-        return
+    if n_frames == 1 and "temporal" not in config:
+        return  # the baseline
     temporal = config.get("temporal")
     assert (
         isinstance(temporal, dict) and "fusion" in temporal
@@ -494,6 +494,10 @@ def _validate_temporal(config):
     assert (
         temporal["fusion"] in FUSIONS
     ), f"temporal.fusion {temporal['fusion']!r} is not implemented; implemented: {list(FUSIONS)}."
+    assert n_frames > 1 or temporal["fusion"] == "attention", (
+        "With n_frames 1 a temporal block is allowed only for fusion 'attention' (the control "
+        f"with the transformer but no history); {temporal['fusion']!r} needs n_frames > 1."
+    )
     other = set(temporal) - {"fusion"} - set(FUSIONS[temporal["fusion"]])
     assert not other, (
         f"temporal keys {sorted(other)} don't apply to fusion {temporal['fusion']!r}; "
@@ -524,7 +528,7 @@ def _validate_attention(config, temporal):
 
 
 # Fusions implemented so far, each with the temporal keys it takes besides "fusion". The design
-# (docs/temporal_model/) also plans early, late and convlstm.
+# (docs/temporal_model/) also plans late and convlstm.
 FUSIONS = {
     "attention": [
         "attention_layers",
@@ -533,9 +537,10 @@ FUSIONS = {
         "attention_identity_init",
     ],
     "conv3d": [],
+    "early": [],
 }
 TEMPORAL_DEFAULTS = {
-    "fusion": None,  # required when n_frames > 1
+    "fusion": None,  # required when n_frames > 1 (and for the 1-frame attention control)
     "attention_layers": 2,
     "attention_heads": 4,
     "attention_dropout": 0.1,

@@ -99,15 +99,19 @@ def welch(m1, s1, m2, s2, n1=5, n2=5):
 
 
 # ----------------------------------------------------------------------------- statistics
-def table_stats(base, temp):
-    """Mean, std and Welch p-values per view and metric: paper CNN, baseline, temporal."""
+def table_stats(base, temp, controls=None):
+    """
+    Mean, std and Welch p-values per view and metric: paper CNN, baseline, temporal, and any
+    control groups ({name: group}, e.g. t8), each also tested against the temporal model and
+    the baseline.
+    """
     out = {}
     for view in VIEWS:
         for i, (key, label) in enumerate(METRICS):
             pm_, ps_ = PAPER_CNN[view][i]
             bm, bs = ms([r[view][key] for r in base["runs"]])
             tm, ts = ms([r[view][key] for r in temp["runs"]])
-            out[f"{view}/{label}"] = {
+            d = out[f"{view}/{label}"] = {
                 "paper": [pm_, ps_],
                 "baseline": [bm, bs],
                 "temporal": [tm, ts],
@@ -115,6 +119,12 @@ def table_stats(base, temp):
                 "p_temporal_vs_paper": welch(tm, ts, pm_, ps_),
                 "p_temporal_vs_baseline": welch(tm, ts, bm, bs),
             }
+            for name, g in (controls or {}).items():
+                cm, cs = ms([r[view][key] for r in g["runs"]])
+                d[name] = [cm, cs]
+                d[f"p_temporal_vs_{name}"] = welch(tm, ts, cm, cs)
+                d[f"p_{name}_vs_baseline"] = welch(cm, cs, bm, bs)
+                d[f"p_{name}_vs_paper"] = welch(cm, cs, pm_, ps_)
     return out
 
 
@@ -130,9 +140,20 @@ def frame_patterns(data_root, catalog, file_list):
     return pats
 
 
-def detection_breakdown(group, ef, pattern):
-    """POD by EF and by onset pattern, and false-alarm rate by null category, at each seed's own
-    max-CSI threshold (all-nulls view). Mean and std over seeds."""
+def val_thresholds(group, prefix, name):
+    """Each seed's max-CSI threshold on its own validation episodes (all nulls), in the order of
+    the group's runs; compare_tornet --split train --subset holdout wrote them."""
+    js = json.load(open(prefix + ".json"))
+    by_seed = {
+        seed_of(js["paths"][m]): js["runs"][m]["NC"]["CSI_threshold"] for m in js["groups"][name]
+    }
+    return [by_seed[seed_of(path)] for path in group["paths"]]
+
+
+def detection_breakdown(group, ef, pattern, thresholds):
+    """POD by EF and by onset pattern, and false-alarm rate by null category, at the given
+    threshold of each seed (chosen on validation data, not the test set). Mean and std over
+    seeds."""
     y, cat = group["labels"], group["category"]
     rows = {}
     ongoing = np.array([pattern.get(i) == "1111" for i in range(len(y))])
@@ -145,36 +166,230 @@ def detection_breakdown(group, ef, pattern):
     sets["all tornadoes"] = y == 1
     nulls = {"warnings": cat == CATEGORY["WRN"], "random": cat == CATEGORY["NUL"]}
     for name, mask in sets.items():
-        vals = [
-            float((p[mask] >= r["NC"]["CSI_threshold"]).mean())
-            for p, r in zip(group["probs"], group["runs"])
-        ]
-        rows[f"POD {name}"] = [*ms(vals), int(mask.sum())]
+        vals = [float((p[mask] >= t).mean()) for p, t in zip(group["probs"], thresholds)]
+        rows[f"POD {name}"] = [*ms(vals), int(mask.sum()), vals]
     for name, mask in nulls.items():
-        vals = [
-            float((p[mask] >= r["NC"]["CSI_threshold"]).mean())
-            for p, r in zip(group["probs"], group["runs"])
-        ]
-        rows[f"FAR {name}"] = [*ms(vals), int(mask.sum())]
+        vals = [float((p[mask] >= t).mean()) for p, t in zip(group["probs"], thresholds)]
+        rows[f"FAR {name}"] = [*ms(vals), int(mask.sum()), vals]
     return rows
 
 
 def subset_auc_pd(group, mask_pos, view="NC"):
     """AUC-PD with only the positives in mask_pos (and every null of the view), per seed."""
+    return ms(subset_scores(group, mask_pos, view)["AUC_PD_ap"])
+
+
+def subset_scores(group, mask_pos, view="NC"):
+    """
+    Per-seed scores with only the positives in mask_pos (and every null of the view) as the set:
+    AUC (independent of the base rate, so comparable across subsets), AUC-PD, and the AUC-PD skill
+    (AUC-PD - r) / (1 - r) over the subset's base rate r (0 = no skill, 1 = perfect).
+    """
     y, cat = group["labels"], group["category"]
     drop = VIEWS[view]
     keep = (y == 0) & (np.ones_like(y, bool) if drop is None else cat != drop) | mask_pos
-    return ms([scores(p[keep], y[keep])["AUC_PD_ap"] for p in group["probs"]])
+    out = {"AUC": [], "AUC_PD_ap": [], "AUC_PD_skill": []}
+    for p in group["probs"]:
+        sc = scores(p[keep], y[keep])
+        r = sc["pos_rate"]
+        out["AUC"].append(sc["AUC"])
+        out["AUC_PD_ap"].append(sc["AUC_PD_ap"])
+        out["AUC_PD_skill"].append((sc["AUC_PD_ap"] - r) / (1 - r))
+    out["base_rate"] = float(mask_pos.sum() / keep.sum())
+    return out
+
+
+def holm(pvalues):
+    """Holm–Bonferroni adjusted p values (same order as given)."""
+    p = np.asarray(pvalues, float)
+    order = np.argsort(p)
+    adj = np.empty_like(p)
+    running = 0.0
+    for rank, i in enumerate(order):
+        running = max(running, min(1.0, (len(p) - rank) * p[i]))
+        adj[i] = running
+    return adj.tolist()
+
+
+def tost(m1, s1, m2, s2, margin, n1=5, n2=5):
+    """
+    Welch two one-sided tests (TOST) of equivalence: p < 0.05 means |mean1 - mean2| < margin can
+    be claimed at the 5% level. Returns (p, 90% confidence interval of the difference).
+    """
+    v1, v2 = s1**2 / n1, s2**2 / n2
+    se = np.sqrt(v1 + v2)
+    df = (v1 + v2) ** 2 / (v1**2 / (n1 - 1) + v2**2 / (n2 - 1))
+    d = m1 - m2
+    p_low = sps.t.sf((d + margin) / se, df)  # H0: d <= -margin
+    p_high = sps.t.cdf((d - margin) / se, df)  # H0: d >= +margin
+    half = sps.t.ppf(0.95, df) * se
+    return float(max(p_low, p_high)), [float(d - half), float(d + half)]
+
+
+BOOT_METRICS = ["AUC", "AUC_PD_ap", "CSI_max", "ACC_max"]
+SUB_METRICS = ["AUC", "AUC-PD skill"]
+
+
+def episode_bootstrap(  # noqa: C901 (one resampling loop over views, subsets and pairs)
+    groups, pairs, labels, category, episode, n_boot=1000, seed=0, subsets=None
+):
+    """
+    Paired bootstrap of the difference between two models' seed-mean scores, resampling whole
+    storm episodes of the test set (samples of one episode are minutes apart and correlated) and,
+    within each replicate, the seeds of each model. So the interval covers both the test-set
+    sampling and the run-to-run variation, which a t test over seeds alone ignores.
+
+    groups: {name: [probabilities per seed]}; pairs: [(a, b)], the difference is a - b.
+    Returns {"a-b": {"VIEW/metric": {"diff", "lo", "hi", "p"}}} with a 95% percentile interval and
+    a two-sided bootstrap p value (floored at 1 / n_boot). With subsets ({name: positive mask}),
+    also "sub:<name>/AUC" and "sub:<name>/AUC-PD skill": only those tornadoes as positives against
+    every null (all-nulls view), as subset_scores computes them.
+    """
+    subsets = subsets or {}
+    rng = np.random.default_rng(seed)
+    eps, inverse = np.unique(episode, return_inverse=True)
+    members = [np.flatnonzero(inverse == k) for k in range(len(eps))]
+    views = {
+        v: (np.ones_like(labels, bool) if d is None else category != d) for v, d in VIEWS.items()
+    }
+    names = sorted({n for pair in pairs for n in pair})
+
+    def sub_scores(p, y, pos):
+        keep = (y == 0) | pos
+        sc = scores(p[keep], y[keep])
+        r = sc["pos_rate"]
+        return {"AUC": sc["AUC"], "AUC-PD skill": (sc["AUC_PD_ap"] - r) / (1 - r)}
+
+    full = {}
+    for n in names:
+        for v, keep in views.items():
+            per = [scores(p[keep], labels[keep]) for p in groups[n]]
+            for m in BOOT_METRICS:
+                full[(n, v, m)] = float(np.mean([r[m] for r in per]))
+        for sname, pos in subsets.items():
+            per = [sub_scores(p, labels, pos) for p in groups[n]]
+            for m in SUB_METRICS:
+                full[(n, f"sub:{sname}", m)] = float(np.mean([r[m] for r in per]))
+    draws = {(a, b, v, m): [] for a, b in pairs for v in VIEWS for m in BOOT_METRICS}
+    for a, b in pairs:
+        for sname in subsets:
+            for m in SUB_METRICS:
+                draws[(a, b, f"sub:{sname}", m)] = []
+    for _ in range(n_boot):
+        idx = np.concatenate([members[k] for k in rng.integers(len(eps), size=len(eps))])
+        y, c = labels[idx], category[idx]
+        seeds = {n: rng.integers(len(groups[n]), size=len(groups[n])) for n in names}
+        for v, drop in VIEWS.items():
+            keep = np.ones_like(y, bool) if drop is None else c != drop
+            yv = y[keep]
+            res = {}
+            for n in names:
+                per = {}
+                for s in np.unique(seeds[n]):
+                    per[s] = scores(groups[n][s][idx][keep], yv)
+                for m in BOOT_METRICS:
+                    res[(n, m)] = float(np.mean([per[s][m] for s in seeds[n]]))
+            for a, b in pairs:
+                for m in BOOT_METRICS:
+                    draws[(a, b, v, m)].append(res[(a, m)] - res[(b, m)])
+        for sname, pos in subsets.items():
+            res = {}
+            for n in names:
+                per = {
+                    s_: sub_scores(groups[n][s_][idx], y, pos[idx]) for s_ in np.unique(seeds[n])
+                }
+                for m in SUB_METRICS:
+                    res[(n, m)] = float(np.mean([per[s_][m] for s_ in seeds[n]]))
+            for a, b in pairs:
+                for m in SUB_METRICS:
+                    draws[(a, b, f"sub:{sname}", m)].append(res[(a, m)] - res[(b, m)])
+    out = {}
+    label = {"AUC": "AUC", "AUC_PD_ap": "AUC-PD", "CSI_max": "CSI", "ACC_max": "ACC"}
+    label.update({m: m for m in SUB_METRICS})
+    for (a, b, v, m), d in draws.items():
+        d = np.asarray(d)
+        p = 2 * min((d <= 0).mean(), (d >= 0).mean())
+        out.setdefault(f"{a}-{b}", {})[f"{v}/{label[m]}"] = {
+            "diff": full[(a, v, m)] - full[(b, v, m)],
+            "lo": float(np.percentile(d, 2.5)),
+            "hi": float(np.percentile(d, 97.5)),
+            "p": float(max(p, 1 / n_boot)),
+        }
+    return out
+
+
+def keras_auc(p, y, num_thresholds=2000):
+    """
+    ROC and PR areas as the reference's own test script computes them: keras.metrics.AUC with
+    2000 fixed thresholds, ROC by the trapezoid rule and PR by Davis and Goadrich's interpolation
+    (Keras's summation_method "interpolation"). Returns (roc, pr).
+    """
+    eps = 1e-7
+    thr = np.r_[-eps, (np.arange(num_thresholds - 2) + 1) / (num_thresholds - 1), 1 + eps]
+    y = y.astype(bool)
+    pos_scores, neg_scores = np.sort(p[y]), np.sort(p[~y])
+    # predictions above a threshold count as positive
+    tp = len(pos_scores) - np.searchsorted(pos_scores, thr, side="right")
+    fp = len(neg_scores) - np.searchsorted(neg_scores, thr, side="right")
+    fn = len(pos_scores) - tp
+    tn = len(neg_scores) - fp
+    tp, fp, fn, tn = (a.astype(float) for a in (tp, fp, fn, tn))
+    tpr = tp / (tp + fn)
+    fpr = fp / np.maximum(fp + tn, 1)
+    roc = float(np.sum((fpr[:-1] - fpr[1:]) * (tpr[:-1] + tpr[1:]) / 2))
+    dtp = tp[:-1] - tp[1:]
+    pp = tp + fp
+    dp = pp[:-1] - pp[1:]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        slope = np.where(dp > 0, dtp / np.where(dp > 0, dp, 1), 0.0)
+        intercept = tp[1:] - slope * pp[1:]
+        ratio = np.where((pp[:-1] > 0) & (pp[1:] > 0), pp[:-1] / np.where(pp[1:] > 0, pp[1:], 1), 1)
+        denom = tp[1:] + fn[1:]
+        inc = np.where(
+            denom > 0, slope * (dtp + intercept * np.log(ratio)) / np.where(denom > 0, denom, 1), 0
+        )
+    return roc, float(np.sum(inc))
+
+
+def platt_fit(p, y):
+    """Logistic recalibration a * logit(p) + b, fitted by maximum likelihood."""
+    z = np.log(np.clip(p, 1e-7, 1 - 1e-7) / (1 - np.clip(p, 1e-7, 1 - 1e-7)))
+
+    def nll(w):
+        q = 1 / (1 + np.exp(-(w[0] * z + w[1])))
+        q = np.clip(q, 1e-12, 1 - 1e-12)
+        return -np.mean(y * np.log(q) + (1 - y) * np.log(1 - q))
+
+    from scipy.optimize import minimize
+
+    return minimize(nll, x0=[1.0, 0.0], method="Nelder-Mead").x
+
+
+def platt_apply(w, p):
+    z = np.log(np.clip(p, 1e-7, 1 - 1e-7) / (1 - np.clip(p, 1e-7, 1 - 1e-7)))
+    return 1 / (1 + np.exp(-(w[0] * z + w[1])))
+
+
+def bss_of(p, y, clim):
+    """Brier skill score against a constant forecast clim (the reference uses the training rate)."""
+    return float(1 - np.mean((p - y) ** 2) / np.mean((clim - y) ** 2))
 
 
 # ----------------------------------------------------------------------------- figures
+C_T8 = "#8a5cc2"  # the 1-frame control
+
+
 def fig_metric_grid(tab, out):
-    fig, axes = plt.subplots(3, 4, figsize=(7.0, 4.3), sharey=True)
     models = [
         ("paper", "TorNet CNN", C_PAPER, "s"),
-        ("baseline", "Baseline (ours)", C_BASE, "o"),
-        ("temporal", "Temporal (ours)", C_TEMP, "D"),
+        ("baseline", "Baseline (v4)", C_BASE, "o"),
+        ("t8", "Attention, 1 frame (t8)", C_T8, "v"),
+        ("temporal", "Temporal (t7)", C_TEMP, "D"),
     ]
+    first = next(iter(tab.values()))
+    models = [m for m in models if m[0] in first]
+    n = len(models)
+    fig, axes = plt.subplots(3, 4, figsize=(7.0, 1.0 + 0.62 * n * 3 / 2), sharey=True)
     for r, view in enumerate(VIEWS):
         for c, (_, label) in enumerate(METRICS):
             ax = axes[r, c]
@@ -183,7 +398,7 @@ def fig_metric_grid(tab, out):
                 m, s = d[key]
                 ax.errorbar(
                     m,
-                    2 - k,
+                    n - 1 - k,
                     xerr=s,
                     fmt=marker,
                     color=color,
@@ -197,8 +412,8 @@ def fig_metric_grid(tab, out):
             hi = max(d[k][0] + d[k][1] for k, *_ in models)
             pad = (hi - lo) * 0.35 + 1e-4
             ax.set_xlim(lo - pad, hi + pad)
-            ax.set_ylim(-0.7, 2.7)
-            ax.set_yticks([2, 1, 0])
+            ax.set_ylim(-0.7, n - 0.3)
+            ax.set_yticks(list(range(n - 1, -1, -1)))
             ax.set_yticklabels([m[1] for m in models])
             ax.grid(axis="y", visible=False)
             ax.tick_params(axis="x", labelsize=6)
@@ -344,7 +559,9 @@ def fig_breakdown(bb, tb, out):
     )
     a1.axvline(4.5, color=INK2, lw=0.6)
     a1.set(
-        ylabel="Probability of detection", ylim=(0, 1), title="Detection at the max-CSI threshold"
+        ylabel="Probability of detection",
+        ylim=(0, 1),
+        title="Detection at the validation max-CSI threshold",
     )
     a1.grid(axis="x", visible=False)
     a1.legend(loc="upper left", frameon=False)
@@ -372,7 +589,20 @@ def fig_breakdown(bb, tb, out):
     plt.close(fig)
 
 
-def fig_reliability(base, temp, out, clim_train):
+def reliability_curve(p, y, bins):
+    idx = np.clip(np.digitize(p, bins) - 1, 0, 9)
+    centers, freq = [], []
+    for b in range(10):
+        m = idx == b
+        if m.sum() >= 20:
+            centers.append(p[m].mean())
+            freq.append(y[m].mean())
+    return centers, freq
+
+
+def fig_reliability(base, temp, out, clim_train, calibrated=None):
+    """Attribute diagrams. calibrated: {"baseline": [probs per seed], "temporal": [...]} after the
+    validation-fitted recalibration, drawn dashed."""
     y = base["labels"]
     bins = np.linspace(0, 1, 11)
     fig, axes = plt.subplots(1, 2, figsize=(7.0, 2.9), sharey=True)
@@ -383,16 +613,14 @@ def fig_reliability(base, temp, out, clim_train):
     ]:
         bss = []
         for p in g["probs"]:
-            idx = np.clip(np.digitize(p, bins) - 1, 0, 9)
-            centers, freq = [], []
-            for b in range(10):
-                m = idx == b
-                if m.sum() >= 20:
-                    centers.append(p[m].mean())
-                    freq.append(y[m].mean())
-            ax.plot(centers, freq, color=color, lw=0.9, marker="o", ms=2.5)
-            bs = np.mean((p - y) ** 2)
-            bss.append(1 - bs / np.mean((clim_train - y) ** 2))  # the paper's BSS_climo
+            ax.plot(*reliability_curve(p, y, bins), color=color, lw=0.9, marker="o", ms=2.5)
+            bss.append(bss_of(p, y, clim_train))  # the paper's BSS_climo
+        key = "baseline" if g is base else "temporal"
+        cal_bss = None
+        if calibrated:
+            for p in calibrated[key]:
+                ax.plot(*reliability_curve(p, y, bins), color=color, lw=0.8, ls="--", alpha=0.7)
+            cal_bss = ms([bss_of(p, y, clim_train) for p in calibrated[key]])
         xs = np.linspace(0, 1, 2001)
         ax.fill_between(xs, (xs + clim) / 2, np.where(xs < clim, 0, 1), color=GRID, alpha=0.6, lw=0)
         ax.fill_between(xs, (xs + clim) / 2, np.where(xs < clim, 1, 0), color="white", lw=0)
@@ -400,7 +628,10 @@ def fig_reliability(base, temp, out, clim_train):
         ax.axhline(clim, color=INK2, lw=0.6, ls=":")
         ax.axvline(clim, color=INK2, lw=0.6, ls=":")
         m, s = ms(bss)
-        ax.set_title(f"{name}: BSS = {m:.3f} ± {s:.3f}")
+        title = f"{name}: BSS {m:.3f} ± {s:.3f}"
+        if cal_bss:
+            title += f"\nrecalibrated (dashed): {cal_bss[0]:.3f} ± {cal_bss[1]:.3f}"
+        ax.set_title(title)
         ax.set(xlim=(0, 1), ylim=(0, 1), xlabel="Tornado likelihood")
         g["bss"] = (m, s)
         ins = ax.inset_axes([0.08, 0.62, 0.33, 0.3])
@@ -511,7 +742,7 @@ def fig_architecture(out):
         1.65,
         1.3,
         "Transformer encoder\n2 pre-norm layers\n4 heads, full\nspace–time attention\n"
-        "(identity at init.)",
+        "(zero-initialized\nresidual branches)",
         orange,
     )
     arrow(ax, 6.7, 1.4, 6.95, 1.4)
@@ -527,8 +758,8 @@ def fig_architecture(out):
     ax.text(
         5.1,
         0.42,
-        "residual path: at initialization the latest frame's block-3 features pass "
-        "through unchanged",
+        "residual path: at initialization only the time embedding is added to the latest "
+        "frame's block-3 features (all weights start random; no pretrained CNN)",
         ha="center",
         fontsize=5.8,
         color=INK2,
@@ -596,12 +827,32 @@ def fig_radar(data_root, file, p_base, p_temp, out):
     plt.close(fig)
 
 
-def main():
+def load_optional(compare, prefix, group, labels):
+    """A compare_tornet seed group if its files exist (and match the sample order), else None."""
+    path = os.path.join(compare, prefix)
+    if not os.path.exists(path + ".json"):
+        print(f"(no {path}.json: {group} left out)")
+        return None
+    g = load_group(path, group)
+    if not (g["labels"] == labels).all():
+        raise SystemExit(f"{prefix} is not in the test set's sample order")
+    return g
+
+
+def stalls(csv, below=0.3, epoch=3):
+    """Seeds whose test AUC-PD is still below `below` at `epoch` (a slow start)."""
+    df = pd.read_csv(csv)
+    at = df[df.epoch == epoch]
+    return int((at.test_AUCPR < below).sum()), int(len(at))
+
+
+def main():  # noqa: C901 (one linear pass over every statistic the paper cites)
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[1])
     ap.add_argument("-d", "--data-root", required=True)
     ap.add_argument("-o", "--out", default="logs/paper")
     ap.add_argument("--compare", default="logs/compare")
     ap.add_argument("--seed-curves", default="logs/seed_curves")
+    ap.add_argument("--n-boot", type=int, default=1000, help="episode bootstrap replicates")
     args = ap.parse_args()
     os.makedirs(args.out, exist_ok=True)
     o = lambda name: os.path.join(args.out, name)  # noqa: E731
@@ -611,6 +862,12 @@ def main():
     t6 = load_group(os.path.join(args.compare, "t6_seeds"), "t6_seeds")
     if not (base["labels"] == temp["labels"]).all():
         raise SystemExit("baseline and temporal scores are not in the same sample order")
+    y = base["labels"]
+    controls = {
+        k: g
+        for k, g in (("t8", load_optional(args.compare, "t8_seeds", "t8", y)),)
+        if g is not None
+    }
 
     # The compare outputs are in query_catalog's order (test, 2013-2022, random_state 1234).
     cat = pd.read_csv(
@@ -619,88 +876,252 @@ def main():
     files = query_catalog(args.data_root, "test", list(range(2013, 2023)), 1234, catalog=cat)
     rel = [os.path.relpath(f, args.data_root) for f in files]
     sub = cat.set_index("filename").loc[rel]
-    if not ((sub.category.values == "TOR").astype(int) == base["labels"]).all():
+    if not ((sub.category.values == "TOR").astype(int) == y).all():
         raise SystemExit("catalog order does not match the saved scores")
     ef = sub.ef_number.values.astype(int)
+    episode = sub.episode_id.values
+    event = sub.event_id.values
     pattern = frame_patterns(args.data_root, cat, files)
 
-    stats = {"table": table_stats(base, temp)}
+    stats = {"table": table_stats(base, temp, controls)}
+    T = stats["table"]
+    # Holm's correction within each family of 12 tests (one column of the p-value table).
+    families = ["p_temporal_vs_paper", "p_temporal_vs_baseline", "p_baseline_vs_paper"]
+    families += [f"p_temporal_vs_{k}" for k in controls] + [f"p_{k}_vs_baseline" for k in controls]
+    stats["holm"] = {}
+    for fam in families:
+        keys = list(T)
+        stats["holm"][fam] = dict(zip(keys, holm([T[k][fam] for k in keys])))
+    # Equivalence of the baseline with the reference: TOST with a margin of two of the
+    # reference's seed standard deviations per metric.
+    stats["tost_baseline_vs_paper"] = {}
+    for k, v in T.items():
+        margin = 2 * v["paper"][1]
+        p, ci = tost(*v["baseline"], *v["paper"], margin)
+        stats["tost_baseline_vs_paper"][k] = {"margin": margin, "p": p, "ci90": ci}
+
     stats["seeds"] = {
         "baseline": [seed_of(p) for p in base["paths"]],
         "temporal": [seed_of(p) for p in temp["paths"]],
+        **{k: [seed_of(p) for p in g["paths"]] for k, g in controls.items()},
     }
     stats["per_seed"] = {
         "baseline": [{v: r[v] for v in VIEWS} for r in base["runs"]],
         "temporal": [{v: r[v] for v in VIEWS} for r in temp["runs"]],
         "t6": [{v: r[v] for v in VIEWS} for r in t6["runs"]],
+        **{k: [{v: r[v] for v in VIEWS} for r in g["runs"]] for k, g in controls.items()},
     }
     stats["t6_nc_auc_pd"] = ms([r["NC"]["AUC_PD_ap"] for r in t6["runs"]])
-    bb, tb = detection_breakdown(base, ef, pattern), detection_breakdown(temp, ef, pattern)
-    stats["breakdown"] = {"baseline": bb, "temporal": tb}
+    stats["stalls"] = {
+        k: stalls(os.path.join(args.seed_curves, f"{k}.csv"))
+        for k in ("t6", "t7")
+        if os.path.exists(os.path.join(args.seed_curves, f"{k}.csv"))
+    }
+
+    # Detection at each seed's own max-CSI threshold, chosen on that seed's validation episodes
+    # and applied unchanged to the test set, with p values for every comparison.
+    groups_bd = {"baseline": base, "temporal": temp, **controls}
+    val = {
+        k: os.path.join(args.compare, f"{k}_val")
+        for k in ("v4", "t7")
+        if os.path.exists(os.path.join(args.compare, f"{k}_val.json"))
+    }
+    if len(val) < 2:
+        raise SystemExit("need v4_val and t7_val (compare_tornet --split train --subset holdout)")
+    thr = {
+        "baseline": val_thresholds(base, val["v4"], "v4"),
+        "temporal": val_thresholds(temp, val["t7"], "t7"),
+    }
+    stats["val_thresholds"] = {k: ms(v) for k, v in thr.items()}
+    stats["test_thresholds"] = {
+        k: ms([r["NC"]["CSI_threshold"] for r in g["runs"]])
+        for k, g in (("baseline", base), ("temporal", temp))
+    }
+    # CSI on the test set at the validation threshold, next to the test-optimal maximum.
+    stats["csi_at_val_threshold"] = {}
+    for k, g in (("baseline", base), ("temporal", temp)):
+        vals = []
+        for p, t in zip(g["probs"], thr[k]):
+            h = int(((p >= t) & (y == 1)).sum())
+            m = int(((p < t) & (y == 1)).sum())
+            f = int(((p >= t) & (y == 0)).sum())
+            vals.append(h / (h + m + f))
+        stats["csi_at_val_threshold"][k] = [*ms(vals), vals]
+    stats["csi_at_val_threshold"]["p"] = welch(
+        *ms(stats["csi_at_val_threshold"]["temporal"][2]),
+        *ms(stats["csi_at_val_threshold"]["baseline"][2]),
+    )
+    bd = {k: detection_breakdown(groups_bd[k], ef, pattern, thr[k]) for k in thr}
+    bb, tb = bd["baseline"], bd["temporal"]
+    stats["breakdown"] = {k: {r: v[:3] for r, v in d.items()} for k, d in bd.items()}
+    stats["breakdown_p"] = {
+        r: welch(*ms(tb[r][3]), *ms(bb[r][3])) for r in bb if np.std(bb[r][3] + tb[r][3]) > 0
+    }
     pats = pd.Series(list(pattern.values())).value_counts().to_dict()
     stats["frame_patterns"] = pats
-    y = base["labels"]
     onset = np.array([pattern.get(i, "1111") != "1111" for i in range(len(y))]) & (y == 1)
     ongoing = (y == 1) & ~onset
-    stats["auc_pd_subsets"] = {
-        name: {"baseline": subset_auc_pd(base, m), "temporal": subset_auc_pd(temp, m)}
-        for name, m in [
-            ("onset", onset),
-            ("ongoing", ongoing),
-            ("EF0-1", (y == 1) & (ef <= 1)),
-            ("EF2+", (y == 1) & (ef >= 2)),
-        ]
+    subsets = {
+        "all": y == 1,
+        "onset": onset,
+        "ongoing": ongoing,
+        "EF0-1": (y == 1) & (ef <= 1),
+        "EF2+": (y == 1) & (ef >= 2),
+        "EF4": (y == 1) & (ef == 4),
     }
-    for k, v in stats["auc_pd_subsets"].items():
-        v["p"] = welch(*v["temporal"], *v["baseline"])
+    # How many tornadoes and storm episodes stand behind each subset's samples.
+    stats["subset_counts"] = {
+        k: {
+            "samples": int(m.sum()),
+            "tornadoes": int(len(np.unique(event[m]))),
+            "episodes": int(len(np.unique(episode[m]))),
+        }
+        for k, m in subsets.items()
+    }
+    stats["subset_counts"]["test"] = {
+        "samples": int(len(y)),
+        "episodes": int(len(np.unique(episode))),
+    }
+    stats["subsets"] = {}
+    for name, m in subsets.items():
+        if name in ("all", "EF4"):
+            continue
+        entry = {}
+        per = {k: subset_scores(g, m) for k, g in groups_bd.items()}
+        for k, sc in per.items():
+            entry[k] = {met: ms(sc[met]) for met in ("AUC", "AUC_PD_ap", "AUC_PD_skill")}
+        entry["base_rate"] = per["baseline"]["base_rate"]
+        entry["p"] = {
+            met: welch(*ms(per["temporal"][met]), *ms(per["baseline"][met]))
+            for met in ("AUC", "AUC_PD_ap", "AUC_PD_skill")
+        }
+        stats["subsets"][name] = entry
+    stats["auc_pd_subsets"] = {
+        k: {
+            "baseline": stats["subsets"][k]["baseline"]["AUC_PD_ap"],
+            "temporal": stats["subsets"][k]["temporal"]["AUC_PD_ap"],
+            "p": stats["subsets"][k]["p"]["AUC_PD_ap"],
+        }
+        for k in ("onset", "ongoing", "EF0-1", "EF2+")
+    }
+
+    # The released reference model, scored by scripts/score_reference.py with our pipeline.
+    ref_path = os.path.join(args.compare, "reference")
+    reference = None
+    if os.path.exists(ref_path + ".json"):
+        rj = json.load(open(ref_path + ".json"))
+        rn = np.load(ref_path + ".npz")
+        if not (rn["labels"] == y).all():
+            raise SystemExit("reference scores are not in the test set's sample order")
+        reference = {"probs": [rn["reference"]], "labels": y, "category": base["category"]}
+        stats["reference_released"] = {
+            **{
+                f"{v}/{lab}": rj["runs"]["reference"][v][key] for v in VIEWS for key, lab in METRICS
+            },
+            "bss": rj["bss_nc"],
+        }
+
+    # The reference's own metric (Keras, 2000 thresholds) against ours, on our models' outputs.
+    km = {}
+    for k, g in (("baseline", base), ("temporal", temp)):
+        rows = []
+        for p, r in zip(g["probs"], g["runs"]):
+            roc, pr = keras_auc(p, y)
+            rows.append([roc - r["NC"]["AUC"], pr - r["NC"]["AUC_PD_ap"]])
+        rows = np.array(rows)
+        km[k] = {"d_auc": ms(rows[:, 0]), "d_auc_pd": ms(rows[:, 1])}
+    if reference:
+        roc, pr = keras_auc(reference["probs"][0], y)
+        km["reference"] = {
+            "auc": roc,
+            "auc_pd": pr,
+            "d_auc": roc - stats["reference_released"]["NC/AUC"],
+            "d_auc_pd": pr - stats["reference_released"]["NC/AUC-PD"],
+        }
+    stats["keras_metric"] = km
+
+    # Paired episode bootstrap (resampling storm episodes and seeds).
+    boot_groups = {
+        "baseline": base["probs"],
+        "temporal": temp["probs"],
+        **{k: g["probs"] for k, g in controls.items()},
+    }
+    pairs = [("temporal", "baseline")]
+    pairs += [("temporal", k) for k in controls] + [(k, "baseline") for k in controls]
+    if reference:
+        boot_groups["reference"] = reference["probs"]
+        pairs.append(("baseline", "reference"))
+    # Subset scores are bootstrapped for temporal vs baseline only: the subsets carry the paper's
+    # claims about strong and persistent tornadoes, and few episodes stand behind them.
+    stats["bootstrap"] = episode_bootstrap(
+        boot_groups, pairs, y, base["category"], episode, n_boot=args.n_boot
+    )
+    sub_boot = episode_bootstrap(
+        {"baseline": base["probs"], "temporal": temp["probs"]},
+        [("temporal", "baseline")],
+        y,
+        base["category"],
+        episode,
+        n_boot=args.n_boot,
+        subsets={k: m for k, m in subsets.items() if k not in ("all", "EF4")},
+    )["temporal-baseline"]
+    stats["bootstrap_subsets"] = {k: v for k, v in sub_boot.items() if k.startswith("sub:")}
+    stats["bootstrap_n"] = args.n_boot
 
     abl_path = os.path.join(args.compare, "t7_frame_ablation")
     if os.path.exists(abl_path + ".json"):
         abl = json.load(open(abl_path + ".json"))
         npz = np.load(abl_path + ".npz")
         names = abl["groups"]["t7"]
-        res = {}
+        modes = [m for m in abl["runs"][names[0]] if m != "full"]
+        res = {"modes": modes}
         for view in VIEWS:
             for key, label in METRICS:
                 full = [abl["runs"][n]["full"][view][key] for n in names]
-                stat = [abl["runs"][n]["static"][view][key] for n in names]
-                res[f"{view}/{label}"] = {
-                    "full": ms(full),
-                    "static": ms(stat),
-                    "drop": ms(np.subtract(full, stat)),
-                }
+                d = res[f"{view}/{label}"] = {"full": ms(full)}
+                for mode in modes:
+                    vals = [abl["runs"][n][mode][view][key] for n in names]
+                    d[mode] = ms(vals)
+                    d[f"drop_{mode}"] = ms(np.subtract(full, vals))
+                # back-compatible names
+                d["static"], d["drop"] = d["static"], d["drop_static"]
         # The full pass must reproduce compare_tornet's scores of the same checkpoints.
         repro = max(float(np.abs(npz[f"{n}|full"] - p).max()) for n, p in zip(names, temp["probs"]))
         res["max_abs_diff_vs_compare"] = repro
-        st = {
-            "probs": [npz[f"{n}|static"] for n in names],
-            "runs": [abl["runs"][n]["static"] for n in names],
-            "labels": y,
-            "category": base["category"],
-        }
+        res["subsets"] = {}
+        for mode in modes:
+            st = {
+                "probs": [npz[f"{n}|{mode}"] for n in names],
+                "labels": y,
+                "category": base["category"],
+            }
+            res["subsets"][mode] = {
+                k: {
+                    met: ms(v)
+                    for met, v in subset_scores(st, subsets[k]).items()
+                    if met != "base_rate"
+                }
+                for k in ("onset", "ongoing", "EF0-1", "EF2+")
+            }
         res["auc_pd_subsets_static"] = {
-            "onset": subset_auc_pd(st, onset),
-            "ongoing": subset_auc_pd(st, ongoing),
+            k: res["subsets"]["static"][k]["AUC_PD_ap"] for k in ("onset", "ongoing")
         }
         stats["ablation"] = res
 
     # Illustrative sample: a tornado that begins inside the 15-minute window, which every temporal
     # seed detects at its own threshold and no baseline seed does; the strongest such case.
-    tb_thr = [r["NC"]["CSI_threshold"] for r in temp["runs"]]
-    bb_thr = [r["NC"]["CSI_threshold"] for r in base["runs"]]
+    tb_thr, bb_thr = thr["temporal"], thr["baseline"]
     t_hit = np.all([p >= t for p, t in zip(temp["probs"], tb_thr)], axis=0)
+    t_miss = np.all([p < t for p, t in zip(temp["probs"], tb_thr)], axis=0)
+    b_hit = np.all([p >= t for p, t in zip(base["probs"], bb_thr)], axis=0)
     b_miss = np.all([p < t for p, t in zip(base["probs"], bb_thr)], axis=0)
     cand = np.where(onset & t_hit & b_miss & (ef >= 1))[0]
     pt = np.mean(temp["probs"], axis=0)
     pb = np.mean(base["probs"], axis=0)
     stats["onset_hits_only_temporal"] = int((onset & t_hit & b_miss).sum())
-    stats["onset_hits_only_baseline"] = int(
-        (
-            onset
-            & np.all([p >= t for p, t in zip(base["probs"], bb_thr)], axis=0)
-            & np.all([p < t for p, t in zip(temp["probs"], tb_thr)], axis=0)
-        ).sum()
-    )
+    stats["onset_hits_only_baseline"] = int((onset & b_hit & t_miss).sum())
+    stats["tornado_hits_only_temporal"] = int(((y == 1) & t_hit & b_miss).sum())
+    stats["tornado_hits_only_baseline"] = int(((y == 1) & b_hit & t_miss).sum())
     if len(cand):
         i = cand[np.argmax(ef[cand] * 10 + pt[cand] - pb[cand])]
         stats["example"] = {
@@ -712,8 +1133,39 @@ def main():
         }
         fig_radar(args.data_root, files[i], pb[i], pt[i], o("fig_radar.png"))
 
+    # Calibration: Brier skill as published, then a logistic (Platt) recalibration of each seed
+    # fitted on that seed's validation episodes (compare_tornet --split train --subset holdout)
+    # and applied to the test set.
+    clim_train = float((cat[cat.type == "train"].category == "TOR").mean())
+    stats["climatology_train"] = clim_train
+    calibrated = None
+    if len(val) == 2:
+        calibrated, stats["recalibration"] = {}, {}
+        for key, g, prefix, group in (
+            ("baseline", base, val["v4"], "v4"),
+            ("temporal", temp, val["t7"], "t7"),
+        ):
+            vg = load_group(prefix, group)
+            vmap = {seed_of(p): q for p, q in zip(vg["paths"], vg["probs"])}
+            out, ws = [], []
+            for path, p in zip(g["paths"], g["probs"]):
+                w = platt_fit(vmap[seed_of(path)], vg["labels"].astype(float))
+                ws.append([float(w[0]), float(w[1])])
+                out.append(platt_apply(w, p))
+            calibrated[key] = out
+            raw = [bss_of(p, y, clim_train) for p in g["probs"]]
+            cal = [bss_of(p, y, clim_train) for p in out]
+            stats["recalibration"][key] = {
+                "weights": ws,
+                "bss_raw": ms(raw),
+                "bss_calibrated": ms(cal),
+                "val_bss_raw": ms(
+                    [bss_of(vmap[seed_of(pa)], vg["labels"], clim_train) for pa in g["paths"]]
+                ),
+            }
+
     fig_architecture(o("fig_architecture.png"))
-    fig_metric_grid(stats["table"], o("fig_metrics.png"))
+    fig_metric_grid(T, o("fig_metrics.png"))
     fig_roc_pd(base, temp, o("fig_roc_pd.png"))
     fig_seed_curves(
         os.path.join(args.seed_curves, "t6.csv"),
@@ -721,15 +1173,13 @@ def main():
         o("fig_seed_curves.png"),
     )
     fig_breakdown(bb, tb, o("fig_breakdown.png"))
-    clim_train = float((cat[cat.type == "train"].category == "TOR").mean())
-    stats["climatology_train"] = clim_train
-    fig_reliability(base, temp, o("fig_reliability.png"), clim_train)
+    fig_reliability(base, temp, o("fig_reliability.png"), clim_train, calibrated)
     stats["bss"] = {"baseline": base["bss"], "temporal": temp["bss"]}
     with open(o("stats.json"), "w") as f:
         json.dump(stats, f, indent=2, default=float)
     print(
         json.dumps(
-            {k: v for k, v in stats.items() if k not in ("table", "per_seed")},
+            {k: v for k, v in stats.items() if k not in ("table", "per_seed", "bootstrap", "holm")},
             indent=1,
             default=float,
         )

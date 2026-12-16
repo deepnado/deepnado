@@ -190,7 +190,7 @@ last-frame files are left as they are, and 1-frame training reads only them.
 ## Temporal models
 
 Setting `"n_frames": 2`–`4` in a training config feeds the model the last N radar frames of each
-sample (5 minutes apart) instead of only the latest. The label is still the latest frame's. Two
+sample (5 minutes apart) instead of only the latest. The label is still the latest frame's. Three
 architectures are implemented, chosen by `temporal.fusion`:
 
 - `"attention"` (CNN + transformer): the baseline's blocks 1–3 run on every frame with shared
@@ -201,6 +201,13 @@ architectures are implemented, chosen by `temporal.fusion`:
 - `"conv3d"` ((2+1)D convolution): in blocks 1–2, every 3×3 layer runs on each frame and is followed
   by a convolution across the frames (starting as a pass-through); a 1×1 convolution then merges
   the frames, and blocks 3–4 and the head run as in the baseline. It takes no other keys.
+- `"early"` (early fusion): the frames are stacked as input channels (14 per frame), so block 1's
+  first convolution reads all of them; the rest is the baseline. It takes no other keys. (Run as
+  the t9 control, then dropped; not used in the paper.)
+
+`"attention"` also runs with `"n_frames": 1`: the transformer then attends over the latest frame's
+tokens only. That is the control with the transformer but no history (t8); every other fusion needs
+`n_frames` > 1, and with no `temporal` block `n_frames` 1 is the baseline.
 
 ```json
 "n_frames": 4,
@@ -255,8 +262,10 @@ deepnado/
 │   ├── baseline_report.py        # multi-seed baseline vs. the paper, as a PDF
 │   ├── paper_plots.py            # a seed group vs. the paper: metric grid, PR curves, by epoch
 │   ├── temporal_report.py        # multi-seed temporal run vs. the paper, as a PDF
-│   ├── frame_ablation.py         # temporal checkpoints scored with and without the earlier frames
+│   ├── frame_ablation.py         # temporal checkpoints scored with real, frozen, reversed, other storms' history
 │   ├── paper_figures.py          # figures and statistics for the paper (no GPU)
+│   ├── score_reference.py        # the TorNet authors' released CNN, scored with our pipeline
+│   ├── init_scale.py             # how much the transformer changes the CNN features at init
 │   ├── temporal_paper.py         # the academic paper as a two-column PDF
 │   └── gpu_telemetry.sh          # log GPU power/temp and system health to logs/telemetry/
 ├── pyproject.toml, setup.py, requirements.txt, VERSION.txt
@@ -270,6 +279,7 @@ deepnado/
 pip install -e .[test]        # pytest, black, flake8, coverage, pre-commit
 pip install -e .[plotting]    # PyQt5 for interactive plots
 pip install -e .[report]      # reportlab, scipy for scripts/baseline_report.py, temporal_report.py, temporal_paper.py
+pip install -e .[reference]   # h5py for scripts/score_reference.py (the released TorNet CNN)
 pre-commit install            # run black + flake8 on every commit
 
 pytest                        # run the tests

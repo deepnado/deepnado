@@ -144,7 +144,7 @@ name.
 | `config/attention_e2e_control_1f.json` | The same check with `n_frames` 1 (the baseline model, batch 32), GPU 1, MLflow experiment `e2e`: a control for the attention check |
 | `config/large_e2e_config.json` | 8 epochs on train 2016–2020, validated on test 2021–2022 (~4 min/epoch on 6 GPUs) |
 | `config/baseline/vN_<description>.json` | Full runs: train 2013–2022 with 10% of episodes held out for validation, best checkpoint tested on test 2013–2022. One file per version; see its README |
-| `config/temporal/tN_<description>.json` | Temporal full runs (t1 attention, t2 (2+1)D conv, both 10 epochs): as the baseline's, with `n_frames` and a `temporal` block, MLflow experiment `temporal`. Same never-edit rule; index in its README |
+| `config/temporal/tN_<description>.json` | Temporal full runs (t1–t7 attention and (2+1)D runs; t8, t7 on 1 frame, is the paper's control; t9, early fusion, was dropped): as the baseline's, with `n_frames` and a `temporal` block, MLflow experiment `temporal`. Same never-edit rule; index in its README |
 | `src/deepnado/config/example_train_config.json` | Packaged example to copy from |
 
 ## Training config reference
@@ -176,8 +176,8 @@ name.
 | `wN`, `w0`, `w1`, `w2`, `wW` | yes | float | Sample weights for null, EF0, EF1, EF2+, warning |
 | `cache_dir` | no | path | Read from the `deepnado-cache` cache |
 | `n_frames` | no (default 1) | int, 1–4 | Radar frames per sample, ending with the latest. 1 is the baseline; more need a `temporal` block and, with `cache_dir`, the earlier frames cached (`--frames 4`) |
-| `temporal` | with `n_frames` > 1 only | object | Temporal model settings, below. An error with `n_frames` 1. Logged to MLflow as `temporal.<key>` |
-| `temporal.fusion` | yes, in `temporal` | `"attention"` / `"conv3d"` | How frames are combined: the CNN + transformer, or the (2+1)D convolution (`early`, `late`, `convlstm` are designed, not built). Keys for another fusion are an error |
+| `temporal` | with `n_frames` > 1; optional with 1 | object | Temporal model settings, below. With `n_frames` 1 only `fusion: "attention"` is allowed (the transformer without history, the t8 control). Logged to MLflow as `temporal.<key>` |
+| `temporal.fusion` | yes, in `temporal` | `"attention"` / `"conv3d"` / `"early"` | How frames are combined: the CNN + transformer, the (2+1)D convolution, or early fusion (frames stacked as input channels) (`late`, `convlstm` are designed, not built). Keys for another fusion are an error |
 | `temporal.attention_layers` | `attention` only, no (default 2) | int ≥ 1 | Transformer encoder layers |
 | `temporal.attention_heads` | no (default 4) | int dividing 4 × `start_filters` | Attention heads |
 | `temporal.attention_dropout` | no (default 0.1) | 0 ≤ x < 1 | Dropout inside the transformer |
@@ -248,7 +248,8 @@ pre-commit install                      # runs both on commit
 | `test_trainer.py` | Final batch of size 1, sample-weighted loss, per-step LR decay; every-epoch checkpoints beside the best |
 | `test_epoch_curve.py` | `scripts/epoch_curve.py`: every epoch scored on the sample data, per year; the figures drawn |
 | `test_seed_curves.py` | `scripts/seed_curves.py`: seed labels, the per-seed table with test scores from `epoch_curve.py` JSON, the figures |
-| `test_temporal.py` | CNN + transformer and (2+1)D shapes and frame use; the (2+1)D arm starts by reading each frame like the baseline; keys for another fusion rejected; 1 frame still builds the baseline; temporal config rules; multi-frame loader and cache match the `.nc` files; the azimuth shift moves all frames alike; a fit with gradient accumulation; `compare_tornet.py` rebuilds temporal checkpoints |
+| `test_frame_ablation.py` | `scripts/frame_ablation.py`: static and reversed histories keep the latest frame last; other-storm donors never share the episode and form a permutation, matching the category only when asked; each mode reads its own donor |
+| `test_temporal.py` | CNN + transformer, (2+1)D and early-fusion shapes and frame use; the 1-frame attention control; the (2+1)D arm starts by reading each frame like the baseline; keys for another fusion rejected; 1 frame still builds the baseline; temporal config rules; multi-frame loader and cache match the `.nc` files; the azimuth shift moves all frames alike; a fit with gradient accumulation; `compare_tornet.py` rebuilds temporal checkpoints |
 | `test_version.py` | Package version string |
 
 ### Extending

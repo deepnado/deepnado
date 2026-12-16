@@ -12,7 +12,7 @@ CNN baseline for detecting tornadoes in NEXRAD radar data (netCDF files). The in
 
 ```bash
 python -m venv venv && . ./venv/bin/activate
-pip install -e .[test]                      # dev install (add [plotting] for PyQt5, [report] for PDFs)
+pip install -e .[test]                      # dev install (add [plotting] for PyQt5, [report] for PDFs, [reference] for h5py)
 pytest                                      # all tests (tests/unit, sample data in tests/unit/resources)
 pytest tests/unit/test_dataloader.py -k data_loader   # a single test
 black . --config=pyproject.toml             # format (line length 100)
@@ -54,11 +54,16 @@ this machine. Use them for test runs, and put every new config there too (not in
   `t6_attention_4f_10ep_nostop.json` is t1 with the early stop off and every epoch kept, run over
   seeds 1–5 to see how the late gap varies by seed (`seed_curves.py`): ±0.040 test AUCPR over
   seeds against v4's ±0.008. The cause found: the transformer's default start swamps the CNN
-  features (updates 2–5× their size, plus a final LayerNorm). `temporal.attention_identity_init`
+  features (`scripts/init_scale.py`: updates 11–13× their size, 16–19× after the final
+  LayerNorm, cosine ≈ 0 to them). `temporal.attention_identity_init`
   (default false, so t1–t6 rebuild) zeroes each layer's output projections and drops the final
   norm, so the model starts as the baseline on the latest frame;
   `t7_attention_4f_10ep_identity_init.json` is t6 with it on. The (2+1)D conv arm is no longer
-  being evaluated (user's choice).
+  being evaluated (user's choice). Two controls added for the paper review (2026-12-15), both
+  t7's recipe over t7's seeds 6–10: `t8_attention_1f_10ep_identity_init.json` (t7 on `n_frames` 1:
+  the transformer without the history; test AUCPR 0.530 ± 0.003, like v4) and
+  `t9_early_4f_10ep.json` (early fusion, frames stacked as input channels; underfit at ~0.33 in
+  10 epochs, untuned; dropped by the user's choice on 2026-12-16 after seeds 6–8, not in the paper).
 - `config/large_e2e_config.json`: larger run, 8 epochs on train 2016–2020, validated on test
   2021–2022 (~4 min/epoch on the 6 GPUs).
 - `config/baseline/vN_<description>.json`: the single-frame baseline's full runs (the folder was
@@ -114,8 +119,9 @@ uploaded to MLflow). `config/` is version controlled; `logs/` is gitignored.
 - `models/baseline.py`: `TornadoLikelihood` is a stack of VGG-style blocks built from `CoordConv2D`
   layers, and it outputs a 1-channel likelihood map. `forward` = `stack_inputs` → `encode(x, c,
   upto_block)` → `decode(x, c, from_block)`, so temporal models reuse the blocks.
-  `models/temporal.py`: `AttentionFusion(TornadoLikelihood)`, the CNN + transformer (`n_frames` > 1,
-  `temporal.fusion: "attention"`): blocks 1–3 per frame with shared
+  `models/temporal.py`: `AttentionFusion(TornadoLikelihood)`, the CNN + transformer
+  (`temporal.fusion: "attention"`; `n_frames` 1 is allowed, as the no-history control t8, and takes
+  4D input too): blocks 1–3 per frame with shared
   weights, a pre-norm `TransformerEncoder` over all frames' block-3 tokens plus a learned time
   embedding, then the latest frame's tokens through block 4 and the head (`[B, 1, 8, 15]`).
   `attention_identity_init` zeroes each encoder layer's `self_attn.out_proj` and `linear2` and
@@ -123,7 +129,9 @@ uploaded to MLflow). `config/` is version controlled; `logs/` is gitignored.
   `Conv3dFusion(TornadoLikelihood)`, the (2+1)D convolution (`temporal.fusion: "conv3d"`, no other
   keys): in blocks 1–2 each CoordConv layer runs per frame and is followed by a `Conv3d` (3, 1, 1)
   across frames + ReLU, initialized to the identity; after block 2 a 1×1 conv merges the T maps;
-  blocks 3–4 and the head as the baseline. `trainer.FUSIONS` maps each fusion to the temporal keys
+  blocks 3–4 and the head as the baseline. `EarlyFusion(TornadoLikelihood)` (`temporal.fusion:
+  "early"`, no other keys, `n_frames` > 1): block 1 rebuilt to read `n_frames` × 14 channels (the
+  frames stacked oldest first), the rest the baseline. `trainer.FUSIONS` maps each fusion to the temporal keys
   it accepts (others are an error). `models/coordconv.py` is copied verbatim from
   mit-ll/tornet (it keeps the MIT notice and has per-file flake8 ignores), so don't restyle it.
 - `trainer.py`: `build_model(config)` picks `TornadoLikelihood` (1 frame) or the temporal arm;
@@ -149,7 +157,9 @@ uploaded to MLflow). `config/` is version controlled; `logs/` is gitignored.
   runs `trainer.test(ckpt_path="best")` on the test split (`test_*` metrics). With `val_fraction`
   set, validation comes from held-out train-split episodes instead of the test split. `validate_log_config` asserts that the
   JSON config is well formed, including `n_frames` (1–4) and the nested `temporal` block (required
-  with `n_frames` > 1, an error with 1, no unknown keys; it fills in the `attention_*` defaults).
+  with `n_frames` > 1; with 1 allowed only for `fusion: "attention"`; no unknown keys; it fills in
+  the `attention_*` defaults). `build_model` returns the plain baseline only for `n_frames` 1
+  without a `temporal` block.
   MLflow params flatten it as `temporal.<key>` (`flatten_params`). `accumulate_grad_batches` goes
   to the Lightning `Trainer`. `train()` logs only to MLflow (TensorBoard was dropped): metrics,
   the config as params, and, with `mlflow_log_checkpoints` (default on), the best and last
@@ -176,6 +186,8 @@ uploaded to MLflow). `config/` is version controlled; `logs/` is gitignored.
   across every GPU (`--devices`, one spawned process each, `score_shard`/`merge_shards` restore the
   sample order), and lists single checkpoints next to the paper too. By the user's choice, temporal
   runs are scored on their own against the paper (no v4 group re-scored alongside).
+  `--split train --subset holdout --holdout-fraction 0.1` scores a run's validation episodes
+  instead (`logs/compare/{v4,t7}_val.*`, for the paper's recalibration).
   `epoch_curve.py` scores every `epochNN.ckpt` of one run on the test split and the validation
   set (`score_shard` takes `split`/`subset`/`holdout_fraction` in its options and returns each
   sample's year), overall, per view and per year, and plots score against epoch (with the MLflow
@@ -186,11 +198,25 @@ uploaded to MLflow). `config/` is version controlled; `logs/` is gitignored.
   `temporal_report.py` (`report` extra) builds a temporal seed group's PDF from those figures;
   `t7`'s is built locally to `docs/temporal_model/t7-report.pdf` (gitignored, not committed; seeds 6–10 beat the paper on AUC-PD and AUC in
   all three views, seed spread ±0.010). `frame_ablation.py` scores temporal checkpoints as trained
-  and with the earlier frames replaced by copies of the latest one (t7: test AUC-PD 0.553 → 0.513,
-  below v4's 0.524; `logs/compare/t7_frame_ablation.*`). `paper_figures.py` makes the paper's
+  and with the earlier frames replaced (the latest frame kept): "static" (copies of the latest;
+  t7: test AUC-PD 0.553 → 0.513, below v4's 0.524), "reversed" (the real frames in reverse order)
+  "other" (a random test sample's earlier frames from a different episode) and "other_same" (the
+  same from a sample of the same category, which leaks the label into the history: t7 scores
+  *higher* with it, 0.605; `pick_donors`); `logs/compare/t7_frame_ablation.*`, the static-only first run kept as
+  `t7_frame_ablation_static_only.*`. `score_reference.py` (`reference` extra, h5py) converts the
+  TorNet authors' released Keras weights (`logs/reference/tornado_detector_baseline.keras`, from
+  Hugging Face `tornet-ml/tornado_detector_baseline_v1`) into a `TornadoLikelihood` (with the
+  reference's [−1, 1] input scaling and sigmoid output) and scores the test split on CPU
+  (`logs/compare/reference.*`; NC AUC-PD 0.535, BSS 0.266). `init_scale.py` measures how much the
+  untrained transformer changes the latest frame's block-3 features (`logs/paper/init_scale.json`). `paper_figures.py` makes the paper's
   figures and `stats.json` from saved outputs only (it rebuilds the compare files' sample order with
   `query_catalog(test, 2013–2022, 1234)` to join EF ratings and frame labels, and stops on a
-  mismatch), and `temporal_paper.py` (`report` extra, Liberation Serif fonts) builds the paper,
+  mismatch; Welch with Holm per family of 12, TOST against the paper, a paired bootstrap over test
+  storm episodes and seeds incl. tornado subsets, the reference's Keras metric, Platt recalibration
+  on the validation episodes, and detection thresholds chosen on them (each seed's validation
+  max-CSI threshold, applied to the test set); `v4_val`/`t7_val` are required, the t8, reference
+  and ablation inputs are optional),
+  and `temporal_paper.py` (`report` extra, Liberation Serif fonts) builds the paper,
   `docs/paper/deepnado-temporal-paper.pdf`, with the text in the script. `verify_cache.py` checks a 4-frame cache against its metadata and the `.nc`
   files (run it after `deepnado-cache --frames 4`; the full check on 2026-12-03 found no problems).
   `baseline_report.py` (needs the `report` extra) turns a seed group's compare output plus the
@@ -305,8 +331,8 @@ uploaded to MLflow). `config/` is version controlled; `logs/` is gitignored.
   thermals, memory). `docs/temporal_model/` is the design of the planned 4-frame model
   (architectures, changes to the baseline, new config keys, hardware fit, experiment plan with a
   planned `config/temporal/` series and MLflow experiment `temporal`). Only the multi-frame data
-  path, the attention arm and the (2+1)D conv arm are implemented (2026-12-04); pieces are marked "(done)" there as they
-  land. Keep them up
+  path, the attention arm and the (2+1)D conv arm are implemented (2026-12-04), and early fusion
+  (2026-12-15); pieces are marked "(done)" there as they land. Keep them up
   to date in the same change too: update the affected pages, their Mermaid diagrams, the config
   reference in `docs/06-operations.md`, and the known-issues table in
   `docs/07-decisions-and-known-issues.md` (remove an entry when it is fixed, add one when you find a

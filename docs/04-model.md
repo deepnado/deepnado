@@ -47,7 +47,11 @@ in earlier runs; 48 is the project's standard.
 **Normalization.** Variables have very different ranges (velocity spans ±60 m/s, correlation
 0.2–1.04). Each is rescaled with `(x − min) × 1/(max − min)` using the fixed ranges in
 `CHANNEL_MIN_MAX` (`common/constants.py`), so typical values fall in roughly [0, 1]. Networks train
-much better when inputs share a scale.
+much better when inputs share a scale. The TorNet reference model (the released Keras CNN) uses
+the same min/max constants but maps them to [−1, 1], as `(x − mid) / half-range`, so the −3
+"no data" flag sits 2 below its valid range there and 3 below ours. A network can absorb the
+difference; `scripts/score_reference.py` uses the reference's own mapping when it scores the
+released weights.
 
 **Missing data.** Cells with no echo are NaN in the data. NaN would poison every downstream sum, so
 they are replaced with −3, a value outside the normal range that the network can learn to read as
@@ -127,8 +131,8 @@ to K) and `decode(x, c, from_block)` (the remaining blocks and the head).
 
 ## Temporal model: CNN + transformer
 
-`models/temporal.py`'s `AttentionFusion` (`n_frames` > 1, `temporal.fusion: "attention"`) sees the
-last T frames of a sample. It subclasses `TornadoLikelihood`, so it has the same blocks, head and
+`models/temporal.py`'s `AttentionFusion` (`temporal.fusion: "attention"`) sees the
+last T frames of a sample (T = 1 is the control with the transformer but no history). It subclasses `TornadoLikelihood`, so it has the same blocks, head and
 state-dict keys, plus `time_embedding` and `transformer.*` (~0.9 M parameters at 48 filters).
 
 ```mermaid
@@ -185,3 +189,17 @@ Each filter across frames starts as a pass-through, so the untrained model reads
 way the baseline reads one. It adds 106 k parameters. Its weakness is the counterpart of the
 transformer's strength: the filter across frames compares the *same* position in each frame, and
 the storm moves.
+
+## Temporal model: early fusion
+
+`EarlyFusion` (`temporal.fusion: "early"`) is the simplest way to give the CNN the history: the T
+frames are stacked as input channels (14 per frame, oldest first), so block 1's first convolution
+reads 56 channels at T = 4 instead of 14. Everything after that first convolution is the baseline,
+with the default initialization. It adds 18 k parameters. It was run as a control (t9: three of
+five seeds, test AUCPR ~0.33, still rising at epoch 10, so untuned and underfit), then dropped by the user's choice on 2026-12-16;
+the paper does not use it.
+
+```mermaid
+flowchart LR
+    F["frames 1–4<br/>4 × 14 × 120 × 240"] --> C["stack channels<br/>56 × 120 × 240"] --> B["blocks 1–4 + head"] --> M["[B, 1, 8, 15] map"]
+```

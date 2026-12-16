@@ -23,7 +23,7 @@ full resolution. That matters for the memory of any design that runs block 1 onc
 Costs below are measured where marked (one GPU, random inputs, forward + backward + AdamW; see
 [Hardware fit](05-hardware-fit.md)) and estimated from operation counts otherwise.
 
-## Early fusion (`temporal.fusion: "early"`)
+## Early fusion (`temporal.fusion: "early"`) — done
 
 Stack the T frames along the channel axis: input `[batch, 14·T, 120, 240]`. Only the first
 convolution of block 1 changes, to accept 56 channels instead of 14 at T = 4.
@@ -33,11 +33,21 @@ flowchart LR
     F["frames 1–4<br/>4 × 14 × 120 × 240"] --> C["stack channels<br/>56 × 120 × 240"] --> B1["block 1<br/>(wider first conv)"] --> B2["blocks 2–4"] --> H["head → score"]
 ```
 
-- **Parameters:** +18 k (+0.4%).
+Implemented as `EarlyFusion` (2026-12-15), without the difference-channel variant, as the cheap
+multi-frame control for the paper review: t9 (`config/temporal/t9_early_4f_10ep.json`, seeds 6–10,
+t7's recipe, default initialization). Seeds 6–8 reached test AUCPR 0.317–0.339: they learned
+slowly and were still rising at epoch 10 (underfit, untuned). t9 was then dropped by the user's choice on 2026-12-16 and
+is not in the paper; a fair comparison would need a longer schedule or a start as the 1-frame model
+(zero weights for the earlier frames' input channels).
+
+- **Parameters:** +18 k (+0.4%): 4 683 553 at 48 filters.
 - **Compute:** +10% at T = 4 (208 vs. 189 ms/step on a 1070, measured). Memory unchanged (3.06 GiB).
 - **Strength:** cheapest, smallest change, easiest to attribute.
-- **Weakness:** the storm moves 35–55 px between frames 1 and 4, far beyond the first layer's 3×3
-  view, so motion is mixed into the input before anything can align it.
+- **Weakness:** the storm moves up to ~35–55 px between frames 1 and 4 when it moves along the
+  beam (9–14 km over 250-m gates; across the beam at 100 km it is ~10–15 azimuth bins), beyond the
+  first layer's 3×3 view, so motion is mixed into the input before anything can align it. Deeper
+  layers see far enough (receptive field ~44 px after block 3), so whether this matters is still
+  an empirical question (t9 did not settle it; see above).
 - **Variant: difference channels** (`temporal.difference_channels: true`): add `f2−f1, f3−f2, f4−f3`
   as 42 more input channels at T = 4, computed after normalization. +18 k parameters, ~+10%
   compute. It hands the network change directly, though, with motion, mostly the change from
@@ -123,6 +133,9 @@ flowchart LR
   advantage over simply concatenating 4 frames may be small.
 
 ## CNN + transformer (`temporal.fusion: "attention"`)
+
+With `n_frames: 1` the same model is a control (done, t8): the transformer attends over the latest
+frame's 450 tokens only, so it has the transformer and the recipe but no history.
 
 Late fusion's encoder with attention as the way frames are combined. Blocks 1–3 run on each frame
 with shared weights, exactly as in late fusion. The four 192 × 15 × 30 feature maps become

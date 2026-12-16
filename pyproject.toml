@@ -22,6 +22,9 @@ classifiers = [
 plotting = [
     "pyqt5"
 ]
+reference = [
+    "h5py"
+]
 report = [
     "reportlab",
     "scipy"

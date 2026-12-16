@@ -1,9 +1,11 @@
 """
 Temporal models: tornado likelihood from several radar frames of one sample.
 
-Implemented: the CNN + transformer (temporal.fusion "attention", AttentionFusion) and the (2+1)D
-convolution (temporal.fusion "conv3d", Conv3dFusion). The design, and the other arms planned
-beside them, are in docs/temporal_model/03-architectures.md.
+Implemented: the CNN + transformer (temporal.fusion "attention", AttentionFusion), the (2+1)D
+convolution (temporal.fusion "conv3d", Conv3dFusion) and early fusion (temporal.fusion "early",
+EarlyFusion: the frames stacked as input channels, the cheap multi-frame control). AttentionFusion
+also runs on one frame (n_frames 1), as the control that has the transformer but no history. The
+design, and the other arms planned beside them, are in docs/temporal_model/03-architectures.md.
 """
 
 from typing import Any, Dict
@@ -11,7 +13,7 @@ from typing import Any, Dict
 import torch
 from torch import nn
 
-from deepnado.models.baseline import TornadoLikelihood, maxpool2d_same
+from deepnado.models.baseline import TornadoLikelihood, VggBlock, maxpool2d_same
 
 CONV3D_BLOCKS = 2  # (2+1)D: blocks 1-2 keep the frame axis
 FUSION_BLOCK = 3  # attention runs on the block-3 feature maps (192 x 15 x 30 at 48 filters)
@@ -32,6 +34,10 @@ class AttentionFusion(TornadoLikelihood):
     frames, since every frame covers the same patch). Output: a [batch, 1, h, w] likelihood map,
     like TornadoLikelihood, so the trainer's max pooling and metrics are unchanged.
 
+    With n_frames 1 it is a control: the same transformer (self-attention over the latest frame's
+    450 tokens only) and parameters, but no history. Its input may then be [batch, tilt, az, rng]
+    (the loader drops the time axis for one frame).
+
     attention_identity_init (temporal.attention_identity_init) zeroes each transformer layer's
     output projections and drops the final LayerNorm, so the model starts as the baseline CNN on
     the latest frame and learns how much to add from the others. Off (the default, and t1-t6),
@@ -48,8 +54,8 @@ class AttentionFusion(TornadoLikelihood):
         **kwargs,
     ):
         super().__init__(**kwargs)
-        if n_frames < 2:
-            raise ValueError("AttentionFusion needs n_frames >= 2; use TornadoLikelihood for 1.")
+        if n_frames < 1:
+            raise ValueError("AttentionFusion needs n_frames >= 1.")
         self.n_frames = n_frames
         width = 4 * self.start_filters  # channels out of block 3
         if width % attention_heads:
@@ -91,6 +97,8 @@ class AttentionFusion(TornadoLikelihood):
 
     def forward(self, data: Dict[str, Any]):
         x = self.stack_inputs(data)  # [batch, time, channels, az, rng]
+        if self.n_frames == 1 and x.dim() == 4:
+            x = x.unsqueeze(1)  # one frame loaded without its time axis
         if x.dim() != 5 or x.shape[1] != self.n_frames:
             raise ValueError(
                 f"Expected inputs on [batch, {self.n_frames}, tilt, az, rng], got radar channels "
@@ -185,3 +193,42 @@ class Conv3dFusion(TornadoLikelihood):
         x = self.merge_frames(x.reshape(b, t * ch, h, w))  # frames stacked on channels -> width
         c = c.reshape(b, t, *c.shape[1:])[:, -1]  # the same for every frame; keep one set
         return self.decode(x, c, from_block=CONV3D_BLOCKS + 1)
+
+
+class EarlyFusion(TornadoLikelihood):
+    """
+    Early fusion: the frames stacked as input channels. The baseline CNN, except that block 1
+    reads n_frames * 14 channels (oldest frame first) instead of 14; everything after its first
+    convolution is the baseline. The cheapest way to give a CNN the history, and the control
+    against which the transformer has to earn its cost. Default initialization (no identity
+    start).
+
+    Input and output as AttentionFusion: radar and mask on [batch, time, tilt, az, rng], one set
+    of coordinates [batch, coords, az, rng], output a [batch, 1, h, w] likelihood map.
+    """
+
+    def __init__(self, n_frames: int = 4, **kwargs):
+        super().__init__(**kwargs)
+        if n_frames < 2:
+            raise ValueError("EarlyFusion needs n_frames >= 2; use TornadoLikelihood for 1.")
+        self.n_frames = n_frames
+        blk = self.blk1
+        self.blk1 = VggBlock(
+            n_frames * blk.input_image_channels,
+            blk.input_coordinate_channels,
+            blk.n_output_channels,
+            kernel_size=blk.kernel_size,
+            n_convs=blk.n_convs,
+            drop_rate=blk.drop_rate,
+        )
+
+    def forward(self, data: Dict[str, Any]):
+        x = self.stack_inputs(data)  # [batch, time, channels, az, rng]
+        if x.dim() != 5 or x.shape[1] != self.n_frames:
+            raise ValueError(
+                f"Expected inputs on [batch, {self.n_frames}, tilt, az, rng], got radar channels "
+                f"stacked to {tuple(x.shape)}. Load the data with n_frames={self.n_frames}."
+            )
+        b, t, ch = x.shape[:3]
+        x, c = self.encode(x.reshape(b, t * ch, *x.shape[3:]), data["coordinates"])
+        return self.decode(x, c)
