@@ -25,6 +25,10 @@ plotting = [
 reference = [
     "h5py"
 ]
+publish = [
+    "huggingface_hub",
+    "safetensors"
+]
 report = [
     "reportlab",
     "scipy"

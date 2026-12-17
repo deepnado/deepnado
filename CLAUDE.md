@@ -12,7 +12,7 @@ CNN baseline for detecting tornadoes in NEXRAD radar data (netCDF files). The in
 
 ```bash
 python -m venv venv && . ./venv/bin/activate
-pip install -e .[test]                      # dev install (add [plotting] for PyQt5, [report] for PDFs, [reference] for h5py)
+pip install -e .[test]                      # dev install (add [plotting] for PyQt5, [report] for PDFs, [reference] for h5py, [publish] for Hugging Face)
 pytest                                      # all tests (tests/unit, sample data in tests/unit/resources)
 pytest tests/unit/test_dataloader.py -k data_loader   # a single test
 black . --config=pyproject.toml             # format (line length 100)
@@ -219,7 +219,14 @@ uploaded to MLflow). `config/` is version controlled; `logs/` is gitignored.
   max-CSI threshold, applied to the test set); `v4_val`/`t7_val` are required, the t8, reference
   and ablation inputs are optional),
   and `temporal_paper.py` (`report` extra, Liberation Serif fonts) builds the paper,
-  `docs/paper/deepnado-temporal-paper.pdf`, with the text in the script. `verify_cache.py` checks a 4-frame cache against its metadata and the `.nc`
+  `docs/paper/deepnado-temporal-paper.pdf`, with the text in the script. `export_weights.py`
+  (`publish` extra) turns a seed group's best checkpoints into a Hugging Face model repo in
+  `logs/hf/<name>/`: per seed `seeds/seed<N>/model.safetensors` (weights only) and `config.json`
+  (`hyper_parameters` without server URLs or paths, plus chosen epoch and scores), the default
+  seed copied to the top level, and a model card generated from the compare outputs and
+  `stats.json`; it checks every export against its checkpoint on test samples (outputs must be
+  identical). t7 is published with all five seeds, seed 7 the default (best validation AUC-PD,
+  the user's choice on 2026-12-16). `verify_cache.py` checks a 4-frame cache against its metadata and the `.nc`
   files (run it after `deepnado-cache --frames 4`; the full check on 2026-12-03 found no problems).
   `baseline_report.py` (needs the `report` extra) turns a seed group's compare output plus the
   seeds' MLflow histories into a self-contained PDF (no MLflow links or server settings in it):

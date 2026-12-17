@@ -2082,10 +2082,13 @@ def build(args):  # noqa: C901 (one linear story of the whole paper)
             f"{cite('https://github.com/mit-ll/tornet')}. The code for this work, including the "
             "configuration of every run in Tables 3 and 4, the scoring scripts and the scripts "
             "that produce this paper's figures and statistics, is released under the AGPL-3.0 "
-            f"license at {cite('https://github.com/deepnado/deepnado')}. The trained checkpoints, "
-            "per-sample test probabilities and training logs from which the tables are computed "
-            "are not part of that repository; without them, the figures and statistics cannot be "
-            "rebuilt without retraining.",
+            f"license at {cite('https://github.com/deepnado/deepnado')}. The weights of the five "
+            "temporal models (t7, seeds 6–10, with seed 7, the best on validation data, as the "
+            "default) are released under the same license at "
+            f"{cite('https://huggingface.co/jreed1701/deepnado')}. The weights of the baseline and "
+            "control models, the per-sample test probabilities and the training logs from which "
+            "the tables are computed are not released; without them, the figures and statistics "
+            "cannot be rebuilt without retraining those models.",
             ParagraphStyle("da", parent=BODY0, alignment=TA_LEFT),
         )
     )

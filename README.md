@@ -267,6 +267,7 @@ deepnado/
 │   ├── score_reference.py        # the TorNet authors' released CNN, scored with our pipeline
 │   ├── init_scale.py             # how much the transformer changes the CNN features at init
 │   ├── temporal_paper.py         # the academic paper as a two-column PDF
+│   ├── export_weights.py         # trained seeds as a Hugging Face repo (safetensors + model card)
 │   └── gpu_telemetry.sh          # log GPU power/temp and system health to logs/telemetry/
 ├── pyproject.toml, setup.py, requirements.txt, VERSION.txt
 ├── CLAUDE.md                     # guidance for Claude Code
@@ -280,6 +281,7 @@ pip install -e .[test]        # pytest, black, flake8, coverage, pre-commit
 pip install -e .[plotting]    # PyQt5 for interactive plots
 pip install -e .[report]      # reportlab, scipy for scripts/baseline_report.py, temporal_report.py, temporal_paper.py
 pip install -e .[reference]   # h5py for scripts/score_reference.py (the released TorNet CNN)
+pip install -e .[publish]     # huggingface_hub, safetensors for scripts/export_weights.py
 pre-commit install            # run black + flake8 on every commit
 
 pytest                        # run the tests
