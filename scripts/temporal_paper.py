@@ -1331,14 +1331,15 @@ def build(args):  # noqa: C901 (one linear story of the whole paper)
     )
     s.append(
         P(
-            "With identity initialization (t7, seeds 6–10) no seed stalled "
+            "With identity initialization (t7: five models, numbered 1–5 from here on and "
+            "trained with random seeds 6–10 in that order) no model stalled "
             f"({stall_t7[0]} of {stall_t7[1]}), and the five reached {pm(*nc_pd['temporal'])}. "
             f"That spread is the same as t1's (±{t1[1]:.3f}), so identity initialization did not "
             "narrow the spread relative to the default runs that kept the early stop; what it "
             "removed were the stalls, and the mean rose. t7 also differs from t1 in its seeds and "
             "its early stop, and t1's checkpoints no longer exist, so we cannot attribute the "
             "higher mean to the initialization alone. Identity initialization did not remove the "
-            "late overfitting either: by epoch 10 the gaps of two t7 seeds were over the limit "
+            "late overfitting either: by epoch 10 the gaps of two t7 models were over the limit "
             "(0.0505 and 0.057), and the gap rule chose earlier epochs for both."
         )
     )
@@ -1348,7 +1349,7 @@ def build(args):  # noqa: C901 (one linear story of the whole paper)
             3,
             "Training of the temporal model by epoch, one line per seed, with the transformer's "
             "default initialization (blue; t6, seeds 1–5) and the identity initialization (orange; "
-            "t7, seeds 6–10). The two groups differ in their seeds as well as their initialization; all "
+            "t7, models 1–5). The two groups differ in their seeds as well as their initialization; all "
             "other settings are equal. (left) Test AUC-PD on the all-nulls "
             "view, with the reference CNN's mean ± standard deviation shaded. (center) AUC-PD on "
             "the held-out validation episodes. (right) The train − validation gap and the 0.05 "
@@ -1367,10 +1368,10 @@ def build(args):  # noqa: C901 (one linear story of the whole paper)
             "checkpoint is kept, but the chosen checkpoint is still the best within the gap rule. "
             "All frames of a sample receive the same random rotation. One model takes about "
             f"{HOURS['t7']:g} h on the six GPUs, {HOURS['t7'] / HOURS['v4']:.1f} times the baseline. "
-            "The final configuration was trained with seeds "
-            f"6–10; every chosen checkpoint met the gap rule (gap {mean(gaps_t):.3f} on average, "
-            f"at most {max(gaps_t):.3f}). The control of section 5c, t8, uses t7's recipe exactly, "
-            "with the same seeds 6–10, so each of its seeds is paired with a t7 seed: it is the "
+            "The final configuration is t7's models 1–5; every chosen checkpoint met the gap "
+            f"rule (gap {mean(gaps_t):.3f} on average, at most {max(gaps_t):.3f}). The control of "
+            "section 5c, t8, uses t7's recipe exactly, with the same five seeds, so each of its "
+            "models 1–5 is paired with the t7 model of the same number: it is the "
             "attention model given only the latest frame (the transformer attends over that "
             f"frame's 450 tokens; about {HOURS['t8']:g} h per model)."
         )
@@ -1410,7 +1411,7 @@ def build(args):  # noqa: C901 (one linear story of the whole paper)
                 ["t1", "Seeds 1–5", pm(*t1)],
                 ["t5", "t1 with 15 epochs, no early stop", f"{SINGLE_RUNS['t5']:.3f}"],
                 ["t6", "t1, early stop off, seeds 1–5", pm(*t6)],
-                ["t7", "t6 with identity initialization, seeds 6–10", pm(*nc_pd["temporal"])],
+                ["t7", "t6 with identity initialization, five models", pm(*nc_pd["temporal"])],
                 ["t8", "t7 on the latest frame only (control)", grp("t8")],
             ],
             [22, 155, 66],
@@ -2083,7 +2084,7 @@ def build(args):  # noqa: C901 (one linear story of the whole paper)
             "configuration of every run in Tables 3 and 4, the scoring scripts and the scripts "
             "that produce this paper's figures and statistics, is released under the AGPL-3.0 "
             f"license at {cite('https://github.com/deepnado/deepnado')}. The weights of the five "
-            "temporal models (t7, seeds 6–10, with seed 7, the best on validation data, as the "
+            "temporal models (t7, models 1–5, with model 2, the best on validation data, as the "
             "default) are released under the same license at "
             f"{cite('https://huggingface.co/jreed1701/deepnado')}. The weights of the baseline and "
             "control models, the per-sample test probabilities and the training logs from which "
@@ -2143,7 +2144,7 @@ def build(args):  # noqa: C901 (one linear story of the whole paper)
             align_center_from=9,
         )
     )
-    rows = [["Model, seed", "Chosen gap", "AUC", "AUC-PD", "CSI"]]
+    rows = [["Model, number", "Chosen gap", "AUC", "AUC-PD", "CSI"]]
     groups = [
         ("v4", S["seeds"]["baseline"], S["per_seed"]["baseline"], gaps_b),
         ("t7", S["seeds"]["temporal"], S["per_seed"]["temporal"], gaps_t),
@@ -2152,11 +2153,12 @@ def build(args):  # noqa: C901 (one linear story of the whole paper)
         comp = json.load(open(f"logs/compare/{k}_seeds.json"))
         groups.append((k, S["seeds"][k], S["per_seed"][k], gap_stats(comp["paths"].values())))
     for label, seeds, runs, gaps in groups:
+        order = sorted(seeds)  # v4 is numbered by its seeds 1-5; t7 and t8 by run, 1-5
         for seed, r, g in sorted(zip(seeds, runs, gaps), key=lambda x: x[0]):
             ncs = r["NC"]
             rows.append(
                 [
-                    f"{label}, {seed}",
+                    f"{label}, {order.index(seed) + 1}",
                     f"{g:.3f}",
                     f"{ncs['AUC']:.4f}",
                     f"{ncs['AUC_PD_ap']:.4f}",
@@ -2166,8 +2168,9 @@ def build(args):  # noqa: C901 (one linear story of the whole paper)
     s.append(
         col_table(
             "A2",
-            "Per-seed results on the all-nulls test view, with the "
-            "train − validation gap of each chosen checkpoint.",
+            "Results of each model on the all-nulls test view, with the train − validation gap "
+            "of each chosen checkpoint. v4's models are numbered by their seeds (1–5); t7's and "
+            "t8's models 1–5 were trained with seeds 6–10, in that order.",
             rows,
             [52, 46, 48, 48, 49],
             align_center_from=1,

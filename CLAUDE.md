@@ -221,12 +221,14 @@ uploaded to MLflow). `config/` is version controlled; `logs/` is gitignored.
   and `temporal_paper.py` (`report` extra, Liberation Serif fonts) builds the paper,
   `docs/paper/deepnado-temporal-paper.pdf`, with the text in the script. `export_weights.py`
   (`publish` extra) turns a seed group's best checkpoints into a Hugging Face model repo in
-  `logs/hf/<name>/`: per seed `seeds/seed<N>/model.safetensors` (weights only) and `config.json`
-  (`hyper_parameters` without server URLs or paths, plus chosen epoch and scores), the default
-  seed copied to the top level, and a model card generated from the compare outputs and
-  `stats.json`; it checks every export against its checkpoint on test samples (outputs must be
-  identical). t7 is published with all five seeds, seed 7 the default (best validation AUC-PD,
-  the user's choice on 2026-12-16). `verify_cache.py` checks a 4-frame cache against its metadata and the `.nc`
+  `logs/hf/<name>/`: the checkpoints numbered 1..n in seed order, each as
+  `models/model<N>/model.safetensors` (weights only) and `config.json` (`hyper_parameters`
+  without server URLs or paths, plus `model_number`, chosen epoch and scores), the default model
+  (`--default-model`) copied to the top level, and a model card generated from the compare
+  outputs and `stats.json`; it checks every export against its checkpoint on test samples
+  (outputs must be identical). t7 is published at `jreed1701/deepnado` on Hugging Face as
+  models 1–5 (training seeds 6–10, since seeds 1–5 are v4's), model 2 (seed 7, best validation
+  AUC-PD) the default; the paper numbers t7 and t8 the same way (user's choice, 2026-12-16). `verify_cache.py` checks a 4-frame cache against its metadata and the `.nc`
   files (run it after `deepnado-cache --frames 4`; the full check on 2026-12-03 found no problems).
   `baseline_report.py` (needs the `report` extra) turns a seed group's compare output plus the
   seeds' MLflow histories into a self-contained PDF (no MLflow links or server settings in it):

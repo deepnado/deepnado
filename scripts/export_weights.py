@@ -1,11 +1,13 @@
 """
 Export trained checkpoints as a Hugging Face model repository: weights only, as safetensors.
 
-For each checkpoint it writes seeds/seed<N>/model.safetensors (the model's state dict, without the
-optimizer state that makes a Lightning checkpoint three times larger) and seeds/seed<N>/config.json
+The checkpoints are numbered 1..n in order of their training seeds (t7's seeds 6-10 become models
+1-5, as in the paper). For each it writes models/model<N>/model.safetensors (the model's state dict,
+without the optimizer state that makes a Lightning checkpoint three times larger) and
+models/model<N>/config.json
 (the model and training settings from the checkpoint's hyper_parameters, with server URLs, paths and
 run plumbing removed, plus the chosen epoch, its train-validation gap and its scores). The default
-seed is also copied to the top level (model.safetensors, config.json), and a README.md model card is
+model is also copied to the top level (model.safetensors, config.json), and a README.md model card is
 written from the saved scores, so no number in it is typed by hand.
 
 Before anything is written, each exported model is rebuilt from its config and safetensors and
@@ -13,7 +15,7 @@ checked against the checkpoint it came from on real test samples: the outputs mu
 
     python scripts/export_weights.py -d /opt/tornet_data --cache-dir /opt/tornet_cache \\
         --test logs/compare/t7_seeds.json --val logs/compare/t7_val.json --stats logs/paper/stats.json \\
-        --default-seed 7 --repo <user>/<name> -o logs/hf/t7
+        --default-model 2 --repo <user>/<name> -o logs/hf/t7
 
 Upload the output directory with `hf upload <user>/<name> logs/hf/t7 .` after `hf auth login`.
 Needs huggingface_hub and safetensors (the "publish" extra).
@@ -151,27 +153,28 @@ def card(args, rows, summary, default):
         "",
         "## Weights",
         "",
-        "Five models trained with the same recipe and seeds 6–10. The paper reports their mean "
-        "and standard deviation. The top-level `model.safetensors` and `config.json` are seed "
-        f"{default}, the **default**: chosen as the seed with the best validation AUC-PD (on "
-        "held-out training episodes), the same rule used to choose each run's checkpoint. It "
-        "also happens to score best on the test set; that played no part in the choice. "
-        "`seeds/seed<N>/` holds every seed, seed "
-        f"{default} included. Each `config.json` holds the model and training settings, the "
-        "chosen epoch and its scores.",
+        f"Five models, numbered 1–{len(rows)} as in the paper, trained with the same recipe and "
+        "different random seeds (listed below; each `config.json` records its seed). The paper "
+        "reports their mean and standard deviation. The top-level `model.safetensors` and "
+        f"`config.json` are model {default}, the **default**: chosen as the model with the best "
+        "validation AUC-PD (on held-out training episodes), the same rule used to choose each "
+        "run's checkpoint. It also happens to score best on the test set; that played no part "
+        f"in the choice. `models/model<N>/` holds every model, model {default} included. Each "
+        "`config.json` holds the model and training settings, the chosen epoch and its scores.",
         "",
-        "| Seed | Epoch | Train − val gap | Val AUC-PD | Test AUC-PD (NC) | Test AUC (NC) |",
-        "| --- | --- | --- | --- | --- | --- |",
+        "| Model | Training seed | Epoch | Train − val gap | Val AUC-PD | Test AUC-PD (NC) "
+        "| Test AUC (NC) |",
+        "| --- | --- | --- | --- | --- | --- | --- |",
     ]
     for r in rows:
-        tag = f"**{r['seed']}** (default)" if r["seed"] == default else str(r["seed"])
+        tag = f"**{r['model']}** (default)" if r["model"] == default else str(r["model"])
         lines.append(
-            f"| {tag} | {r['epoch']} | {r['gap']:.3f} | {r['val']:.3f} | "
+            f"| {tag} | {r['seed']} | {r['epoch']} | {r['gap']:.3f} | {r['val']:.3f} | "
             f"{r['test']['NC']['AUC_PD_ap']:.3f} | {r['test']['NC']['AUC']:.3f} |"
         )
     lines += [
         "",
-        "## Test scores (TorNet test partition 2013–2022, mean ± sd over the five seeds)",
+        "## Test scores (TorNet test partition 2013–2022, mean ± sd over the five models)",
         "",
         "| View | AUC | AUC-PD | Max CSI | Max ACC |",
         "| --- | --- | --- | --- | --- |",
@@ -224,7 +227,7 @@ def card(args, rows, summary, default):
         "    p_tornado = torch.sigmoid(2 * likelihood_map.amax(dim=(1, 2, 3)))",
         "```",
         "",
-        'For another seed, add `subfolder="seeds/seed6"` (and so on) to both `hf_hub_download` '
+        'For another model, add `subfolder="models/model1"` (and so on) to both `hf_hub_download` '
         "calls. The probability is `sigmoid(2 × max of the map)`: the model was trained with "
         "two-class logits `[−z, z]`.",
         "",
@@ -242,7 +245,7 @@ def card(args, rows, summary, default):
         "tornadoes on the ground throughout the 15 min; weak tornadoes and tornadoes forming "
         "inside the window are not detected more often.",
         "- During development, configurations were compared on single-run test scores; the "
-        "five seeds reported here were not.",
+        "five models reported here were not.",
         "- Research model, not an operational warning system.",
         "",
         "## Training",
@@ -275,7 +278,7 @@ def main():
     ap.add_argument("--test", required=True, help="compare_tornet.py JSON, test split")
     ap.add_argument("--val", required=True, help="compare_tornet.py JSON, validation episodes")
     ap.add_argument("--stats", required=True, help="paper_figures.py stats.json")
-    ap.add_argument("--default-seed", type=int, required=True)
+    ap.add_argument("--default-model", type=int, required=True, help="1-based model number")
     ap.add_argument("--repo", required=True, help="Hugging Face repo id, for the model card")
     ap.add_argument("-o", "--out", required=True)
     args = ap.parse_args()
@@ -289,11 +292,12 @@ def main():
     if os.path.exists(args.out):
         shutil.rmtree(args.out)
     rows, x = [], None
-    for path in sorted(paths.values(), key=seed_of):
+    for number, path in enumerate(sorted(paths.values(), key=seed_of), start=1):
         seed = seed_of(path)
         epoch, _, gap = ckpt_info(path)
-        out_dir = os.path.join(args.out, "seeds", f"seed{seed}")
+        out_dir = os.path.join(args.out, "models", f"model{number}")
         extra = {
+            "model_number": number,
             "chosen_epoch": epoch,
             "train_val_gap": gap,
             "val_auc_pd": round(val[seed]["NC"]["AUC_PD_ap"], 4),
@@ -307,19 +311,28 @@ def main():
         if x is None:
             x = test_batch(args, config["n_frames"])
         p = check(path, out_dir, x)
-        print(f"seed {seed}: exported and verified (p[:3] = {p[:3].numpy().round(4)})")
-        rows.append(
-            dict(seed=seed, epoch=epoch, gap=gap, val=val[seed]["NC"]["AUC_PD_ap"], test=test[seed])
+        print(
+            f"model {number} (seed {seed}): exported and verified (p[:3] = {p[:3].numpy().round(4)})"
         )
-    if args.default_seed not in {r["seed"] for r in rows}:
-        raise SystemExit(f"default seed {args.default_seed} not among {[r['seed'] for r in rows]}")
-    best_val = max(rows, key=lambda r: r["val"])["seed"]
-    if best_val != args.default_seed:
-        print(f"WARNING: seed {best_val} has the best validation AUC-PD, not {args.default_seed}")
+        rows.append(
+            dict(
+                model=number,
+                seed=seed,
+                epoch=epoch,
+                gap=gap,
+                val=val[seed]["NC"]["AUC_PD_ap"],
+                test=test[seed],
+            )
+        )
+    if not 1 <= args.default_model <= len(rows):
+        raise SystemExit(f"default model {args.default_model} not in 1..{len(rows)}")
+    best_val = max(rows, key=lambda r: r["val"])["model"]
+    if best_val != args.default_model:
+        print(f"WARNING: model {best_val} has the best validation AUC-PD, not {args.default_model}")
     for name in ("model.safetensors", "config.json"):
-        shutil.copy(os.path.join(args.out, "seeds", f"seed{args.default_seed}", name), args.out)
+        shutil.copy(os.path.join(args.out, "models", f"model{args.default_model}", name), args.out)
     with open(os.path.join(args.out, "README.md"), "w") as f:
-        f.write(card(args, rows, summary, args.default_seed))
+        f.write(card(args, rows, summary, args.default_model))
     print(f"wrote {args.out}")
 
 
